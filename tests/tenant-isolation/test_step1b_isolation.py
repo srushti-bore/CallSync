@@ -216,3 +216,152 @@ def test_same_tenant_employee_scope_enforcement_on_step1b_endpoints(client: Test
 
     # Employee cannot approve/list support grants (org:update required)
     assert client.get("/api/v1/support-access-grants", headers=emp1_hdr).status_code == 403
+
+
+def test_crm_activities_team_hierarchy_self_org_and_cross_tenant_scope(client: TestClient) -> None:
+    t_a = _register_org(client, name="Activity Scope Alpha", email="owner@actalpha.example.com")
+    t_b = _register_org(client, name="Activity Scope Beta", email="owner@actbeta.example.com")
+    owner_a_hdr = {"Authorization": f"Bearer {t_a['access_token']}"}
+    owner_b_hdr = {"Authorization": f"Bearer {t_b['access_token']}"}
+
+    # Create Org B contact + activity for cross-tenant isolation check
+    contact_b = client.post("/api/v1/crm/contacts", headers=owner_b_hdr, json={"full_name": "Beta Prospect"}).json()
+    act_b = client.post(
+        "/api/v1/crm/activities",
+        headers=owner_b_hdr,
+        json={"entity_type": "contact", "entity_id": contact_b["id"], "activity_type": "call", "subject": "Beta Secret Call"},
+    ).json()
+
+    # Build Org A unit hierarchy: North Region -> North Team, plus separate South Team
+    north_region_id = client.post(
+        "/api/v1/organizations/units",
+        headers=owner_a_hdr,
+        json={"name": "North Region", "unit_type": "region"},
+    ).json()["id"]
+    north_team_id = client.post(
+        "/api/v1/organizations/units",
+        headers=owner_a_hdr,
+        json={"name": "North Team", "unit_type": "team", "parent_id": north_region_id},
+    ).json()["id"]
+    south_team_id = client.post(
+        "/api/v1/organizations/units",
+        headers=owner_a_hdr,
+        json={"name": "South Team", "unit_type": "team"},
+    ).json()["id"]
+
+    # Custom 'self' scope role for strict self-scope verification
+    self_role = client.post(
+        "/api/v1/organizations/roles",
+        headers=owner_a_hdr,
+        json={"name": "Self Agent", "scope": "self", "permissions": ["crm:read", "crm:write"]},
+    )
+    assert self_role.status_code == 201
+
+    mgr_hdr = _invite_and_login_employee(
+        client, owner_headers=owner_a_hdr, email="mgr@actalpha.example.com", full_name="Mgr North", role_name="Manager"
+    )
+    sup_hdr = _invite_and_login_employee(
+        client, owner_headers=owner_a_hdr, email="sup@actalpha.example.com", full_name="Sup North", role_name="Supervisor"
+    )
+    emp_north_hdr = _invite_and_login_employee(
+        client, owner_headers=owner_a_hdr, email="empn@actalpha.example.com", full_name="Emp North", role_name="Employee"
+    )
+    emp_south_hdr = _invite_and_login_employee(
+        client, owner_headers=owner_a_hdr, email="emps@actalpha.example.com", full_name="Emp South", role_name="Employee"
+    )
+    self_agent_hdr = _invite_and_login_employee(
+        client, owner_headers=owner_a_hdr, email="self@actalpha.example.com", full_name="Self Agent", role_name="Self Agent"
+    )
+
+    memberships = client.get("/api/v1/organizations/memberships", headers=owner_a_hdr).json()
+    mem_by_email = {m["email"]: m["id"] for m in memberships}
+
+    # Assign Manager to North Region (parent), Supervisor & Emp North & Self Agent to North Team (child), Emp South to South Team
+    assert client.post(
+        f"/api/v1/organizations/units/{north_region_id}/members",
+        headers=owner_a_hdr,
+        json={"membership_id": mem_by_email["mgr@actalpha.example.com"], "is_manager": True},
+    ).status_code == 204
+    for email in ("sup@actalpha.example.com", "empn@actalpha.example.com", "self@actalpha.example.com"):
+        assert client.post(
+            f"/api/v1/organizations/units/{north_team_id}/members",
+            headers=owner_a_hdr,
+            json={"membership_id": mem_by_email[email]},
+        ).status_code == 204
+    assert client.post(
+        f"/api/v1/organizations/units/{south_team_id}/members",
+        headers=owner_a_hdr,
+        json={"membership_id": mem_by_email["emps@actalpha.example.com"]},
+    ).status_code == 204
+
+    # Create contacts & activities owned by each actor
+    c_owner = client.post("/api/v1/crm/contacts", headers=owner_a_hdr, json={"full_name": "Owner Contact"}).json()
+    c_mgr = client.post("/api/v1/crm/contacts", headers=mgr_hdr, json={"full_name": "Mgr Contact"}).json()
+    c_sup = client.post("/api/v1/crm/contacts", headers=sup_hdr, json={"full_name": "Sup Contact"}).json()
+    c_emp_n = client.post("/api/v1/crm/contacts", headers=emp_north_hdr, json={"full_name": "EmpN Contact"}).json()
+    c_emp_s = client.post("/api/v1/crm/contacts", headers=emp_south_hdr, json={"full_name": "EmpS Contact"}).json()
+    c_self = client.post("/api/v1/crm/contacts", headers=self_agent_hdr, json={"full_name": "Self Contact"}).json()
+
+    a_owner = client.post(
+        "/api/v1/crm/activities",
+        headers=owner_a_hdr,
+        json={"entity_type": "contact", "entity_id": c_owner["id"], "activity_type": "note", "subject": "Owner Note"},
+    ).json()
+    a_mgr = client.post(
+        "/api/v1/crm/activities",
+        headers=mgr_hdr,
+        json={"entity_type": "contact", "entity_id": c_mgr["id"], "activity_type": "call", "subject": "Mgr Call"},
+    ).json()
+    a_sup = client.post(
+        "/api/v1/crm/activities",
+        headers=sup_hdr,
+        json={"entity_type": "contact", "entity_id": c_sup["id"], "activity_type": "call", "subject": "Sup Call"},
+    ).json()
+    a_emp_n = client.post(
+        "/api/v1/crm/activities",
+        headers=emp_north_hdr,
+        json={"entity_type": "contact", "entity_id": c_emp_n["id"], "activity_type": "call", "subject": "North Call"},
+    ).json()
+    a_emp_s = client.post(
+        "/api/v1/crm/activities",
+        headers=emp_south_hdr,
+        json={"entity_type": "contact", "entity_id": c_emp_s["id"], "activity_type": "call", "subject": "South Call"},
+    ).json()
+    a_self = client.post(
+        "/api/v1/crm/activities",
+        headers=self_agent_hdr,
+        json={"entity_type": "contact", "entity_id": c_self["id"], "activity_type": "call", "subject": "Self Call"},
+    ).json()
+
+    # Supervisor (team scope in North Team) sees North Team members (sup, emp_n, self) and NOT South/Owner/OrgB
+    sup_resp = client.get("/api/v1/crm/activities", headers=sup_hdr)
+    assert sup_resp.status_code == 200, sup_resp.text
+    sup_ids = {item["id"] for item in sup_resp.json()}
+    assert sup_ids == {a_sup["id"], a_emp_n["id"], a_self["id"]}
+
+    # Manager (hierarchy scope in North Region) sees North Region + descendant North Team activities, NOT South/Owner/OrgB
+    mgr_resp = client.get("/api/v1/crm/activities", headers=mgr_hdr)
+    assert mgr_resp.status_code == 200, mgr_resp.text
+    mgr_ids = {item["id"] for item in mgr_resp.json()}
+    assert mgr_ids == {a_mgr["id"], a_sup["id"], a_emp_n["id"], a_self["id"]}
+
+    # Assigned scope (Emp North) and self scope (Self Agent) see only their own activity
+    emp_n_ids = {item["id"] for item in client.get("/api/v1/crm/activities", headers=emp_north_hdr).json()}
+    assert emp_n_ids == {a_emp_n["id"]}
+    self_ids = {item["id"] for item in client.get("/api/v1/crm/activities", headers=self_agent_hdr).json()}
+    assert self_ids == {a_self["id"]}
+
+    # Organization scope (Owner A) sees all Org A activities and zero Org B activities
+    owner_a_ids = {item["id"] for item in client.get("/api/v1/crm/activities", headers=owner_a_hdr).json()}
+    assert owner_a_ids == {a_owner["id"], a_mgr["id"], a_sup["id"], a_emp_n["id"], a_emp_s["id"], a_self["id"]}
+    assert act_b["id"] not in owner_a_ids
+
+    # Cross-tenant entity filter is blocked with 404
+    assert (
+        client.get(
+            "/api/v1/crm/activities",
+            headers=owner_a_hdr,
+            params={"entity_type": "contact", "entity_id": contact_b["id"]},
+        ).status_code
+        == 404
+    )

@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-10  
 **Scope:** Step 1B Web-Blocking Backend Requirements Implementation  
-**Status:** IMPLEMENTED & VERIFIED — Awaiting Product Owner review before closing Step 1B or authorizing Step 4 (`apps/web/`)
+**Status:** PASS — CLOSED (Product Owner Signed Off `2026-12-11`; Step 4 Awaiting Approved Design References)
 
 ---
 
@@ -85,3 +85,21 @@ Step 1B closed all reconciled P0 backend requirements blocking the Step 4 Next.j
 1. **Auth Rate Limiter Scope:** The implemented `SlidingWindowRateLimiter` protects individual FastAPI worker processes in-memory (`app.state.rate_limiter`). When horizontally scaling multiple web processes behind Render load balancers, adding an optional Redis-backed store in `SlidingWindowRateLimiter` is straightforward without changing route contracts.
 2. **Deferred Capabilities (Intentionally Outside P0 / Step 1B):** Standalone rich-text `Notes` table (covered for P0 via CRM `Activity` with `activity_type="note"`) and automatic telephony call-matching workers remain deferred outside Step 1B unless explicitly added later.
 3. **Next Step Gate:** Product Owner review and approval is requested before declaring Step 1B closed and authorizing **Step 4: Web Admin Dashboard (`apps/web/`)** (which also awaits the owner's design reference).
+
+---
+
+## 6. Post-Audit P1 Remediation Addendum (2026-12-11)
+
+Following [CallSync_STEP1B_PRODUCT_OWNER_AUDIT.md](CallSync_STEP1B_PRODUCT_OWNER_AUDIT.md), both confirmed `P1` defects (`D-01` and `D-02`) were remediated without schema/migration changes or scope expansion:
+
+- **D-01 (`CRM-007` Activities Scope Crash):** Updated `CRMService._apply_scope` in [backend/modules/crm/application/service.py](../../backend/modules/crm/application/service.py) to check `hasattr(model, "org_unit_id")` and, for `Activity`, filter `team`/`hierarchy` visibility via `OrgUnitMember.membership_id` within `actor.organization_id` and `visible_units`. Verified in `test_crm_activities_team_hierarchy_self_org_and_cross_tenant_scope` ([tests/tenant-isolation/test_step1b_isolation.py](../../tests/tenant-isolation/test_step1b_isolation.py)).
+- **D-02 (`REC-003` Match Candidate State Guard):** Added a `cand.status != "pending"` guard in `RecordingService.review_match_candidate` ([backend/modules/recording/application/service.py](../../backend/modules/recording/application/service.py)) returning `409 Conflict` (`ConflictError`) on re-review of already-`selected` or already-`rejected` candidates. Verified in `test_recording_legal_hold_match_candidates_and_crm_relink` ([apps/api/tests/test_step1b_crm_auth_recording_ops.py](../../apps/api/tests/test_step1b_crm_auth_recording_ops.py)).
+- **Post-Remediation Regression Verification:** `.\.venv\Scripts\pytest.exe -v` — **`46 passed in 59.99s`** (`0 failed`, `0 skipped`). Full details in [CallSync_STEP1B_P1_REMEDIATION_REPORT.md](CallSync_STEP1B_P1_REMEDIATION_REPORT.md).
+
+---
+
+## 7. Formal Product Owner Closure & D-04 API Contract Decision (2026-12-11)
+
+- **Closure Status:** **Step 1B ACCEPTED (`PASS`) and formally CLOSED** following [CallSync_STEP1B_FINAL_REAUDIT_REPORT.md](CallSync_STEP1B_FINAL_REAUDIT_REPORT.md) (`46 passed in 63.58s` verified in final re-audit).
+- **D-04 API Contract Decision (`PATCH /api/v1/recordings/{recording_id}/crm-link`):** Product Owner confirmed **full-replacement semantics** are retained. Step 4 frontend (`apps/web/`) MUST send all four CRM link fields (`account_id`, `contact_id`, `lead_id`, `opportunity_id`) in every re-link request.
+- **Step 4 Gate:** **Step 4 (`apps/web/`) remains blocked / NOT authorized** until the Product Owner supplies and approves the Web Admin Dashboard design references.

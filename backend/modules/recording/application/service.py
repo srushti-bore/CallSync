@@ -1331,6 +1331,10 @@ class RecordingService:
         )
         if cand.recording_id != rec.id:
             raise NotFoundError("Match candidate not found for this recording.")
+        if cand.status != "pending":
+            raise ConflictError(
+                f"Match candidate has already been reviewed with status '{cand.status}'."
+            )
 
         now = datetime.now(timezone.utc)
         if decision == "select":

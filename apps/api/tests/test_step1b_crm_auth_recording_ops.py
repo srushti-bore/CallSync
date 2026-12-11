@@ -373,6 +373,42 @@ def test_recording_legal_hold_match_candidates_and_crm_relink(client: TestClient
     assert rec_matched["match_status"] == "matched"
     assert rec_matched["contact_id"] == c2["id"]
 
+    # Re-reviewing already-rejected or already-selected candidates must return 409 and never overwrite links
+    rej_to_sel = client.post(
+        f"/api/v1/recordings/{rec_id}/match-candidates/{cand1.json()['id']}/review",
+        headers=headers,
+        json={"decision": "select"},
+    )
+    assert rej_to_sel.status_code == 409
+    rej_to_rej = client.post(
+        f"/api/v1/recordings/{rec_id}/match-candidates/{cand1.json()['id']}/review",
+        headers=headers,
+        json={"decision": "reject"},
+    )
+    assert rej_to_rej.status_code == 409
+    sel_to_rej = client.post(
+        f"/api/v1/recordings/{rec_id}/match-candidates/{cand2.json()['id']}/review",
+        headers=headers,
+        json={"decision": "reject"},
+    )
+    assert sel_to_rej.status_code == 409
+    sel_to_sel = client.post(
+        f"/api/v1/recordings/{rec_id}/match-candidates/{cand2.json()['id']}/review",
+        headers=headers,
+        json={"decision": "select"},
+    )
+    assert sel_to_sel.status_code == 409
+
+    rec_after_re_review = client.get(f"/api/v1/recordings/{rec_id}", headers=headers).json()
+    assert rec_after_re_review["match_status"] == "matched"
+    assert rec_after_re_review["contact_id"] == c2["id"]
+    candidates_after = {
+        c["id"]: c["status"]
+        for c in client.get(f"/api/v1/recordings/{rec_id}/match-candidates", headers=headers).json()
+    }
+    assert candidates_after[cand1.json()["id"]] == "rejected"
+    assert candidates_after[cand2.json()["id"]] == "selected"
+
     # Manual re-link updates relationship & match_status
     relink = client.patch(
         f"/api/v1/recordings/{rec_id}/crm-link",

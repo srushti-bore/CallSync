@@ -27,7 +27,7 @@ from backend.modules.crm.domain.models import (
 )
 from backend.modules.identity_access.domain.models import OrganizationMembership
 from backend.modules.organization.application.service import OrganizationService
-from backend.modules.organization.domain.models import OrgUnit
+from backend.modules.organization.domain.models import OrgUnit, OrgUnitMember
 from backend.platform.context import ActorContext
 from backend.platform.errors import AuthorizationError, ConflictError, NotFoundError, ValidationAppError
 from backend.platform.persistence import TenantQueryGuard
@@ -83,10 +83,21 @@ class CRMService:
                 membership_id=actor.membership_id,
             )
             if visible_units:
+                if hasattr(model, "org_unit_id"):
+                    return stmt.where(
+                        or_(
+                            model.owner_membership_id == actor.membership_id,
+                            model.org_unit_id.in_(visible_units),
+                        )
+                    )
+                visible_memberships = select(OrgUnitMember.membership_id).where(
+                    OrgUnitMember.organization_id == actor.organization_id,
+                    OrgUnitMember.org_unit_id.in_(visible_units),
+                )
                 return stmt.where(
                     or_(
                         model.owner_membership_id == actor.membership_id,
-                        model.org_unit_id.in_(visible_units),
+                        model.owner_membership_id.in_(visible_memberships),
                     )
                 )
             return stmt.where(model.owner_membership_id == actor.membership_id)
