@@ -1,0 +1,1 @@
+"""Recording adapters package."""

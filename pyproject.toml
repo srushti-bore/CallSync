@@ -1,0 +1,7 @@
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = [
+  "apps/api/tests",
+  "backend/modules/identity_access/tests",
+  "tests/tenant-isolation",
+]

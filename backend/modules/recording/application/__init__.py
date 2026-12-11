@@ -1,0 +1,1 @@
+"""Recording application package."""

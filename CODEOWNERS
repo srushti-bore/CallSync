@@ -1,0 +1,16 @@
+# CallSync CODEOWNERS
+# Assign team/individual GitHub handles (@org/team or @username) once module ownership is finalized.
+# Example rules (uncomment and populate when ready):
+#
+# *                               @callsync-maintainers
+# /AGENTS.md                      @callsync-maintainers
+# /docs/                          @callsync-maintainers
+# /apps/web/                      @callsync-web
+# /apps/android/                  @callsync-android
+# /apps/api/                      @callsync-backend
+# /apps/worker/                   @callsync-backend
+# /backend/                       @callsync-backend
+# /backend/migrations/            @callsync-db-reviewers
+# /contracts/                     @callsync-architecture
+# /infrastructure/                @callsync-ops
+# /tests/tenant-isolation/        @callsync-security
