@@ -1,0 +1,16 @@
+{
+  "name": "callsync-workspace",
+  "private": true,
+  "workspaces": [
+    "apps/web",
+    "packages/api-contracts"
+  ],
+  "scripts": {
+    "codegen:api": "npm --workspace=@callsync/api-contracts run generate",
+    "dev:web": "npm --workspace=@callsync/web run dev",
+    "build:web": "npm --workspace=@callsync/web run build",
+    "lint:web": "npm --workspace=@callsync/web run lint",
+    "typecheck:web": "npm --workspace=@callsync/web run typecheck",
+    "test:web": "npm --workspace=@callsync/web run test"
+  }
+}

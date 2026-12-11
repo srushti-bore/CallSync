@@ -1,0 +1,42 @@
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { ClaimBadge } from "@/components/ui/claim-badge";
+import { DataStateBadge } from "@/components/ui/data-state-badge";
+
+describe("Design Tokens v0.3 semantic badges", () => {
+  it("distinguishes zero count cleanly from unavailable data", () => {
+    render(
+      <div>
+        <DataStateBadge state="measured" />
+        <DataStateBadge state="incomplete" />
+        <DataStateBadge state="stale" />
+        <DataStateBadge state="zero" />
+        <DataStateBadge state="unavailable" />
+      </div>
+    );
+
+    expect(screen.getByText("Measured")).toBeInTheDocument();
+    expect(screen.getByText("Incomplete")).toBeInTheDocument();
+    expect(screen.getByText("Stale")).toBeInTheDocument();
+    expect(screen.getByText("Zero (0)")).toBeInTheDocument();
+    expect(screen.getByText("Unavailable")).toBeInTheDocument();
+  });
+
+  it("renders all five AI claim evidence classifications", () => {
+    render(
+      <div>
+        <ClaimBadge kind="stated" />
+        <ClaimBadge kind="extracted" />
+        <ClaimBadge kind="inferred" />
+        <ClaimBadge kind="recommendation" />
+        <ClaimBadge kind="unknown" />
+      </div>
+    );
+
+    expect(screen.getByText("Stated")).toBeInTheDocument();
+    expect(screen.getByText("Extracted Fact")).toBeInTheDocument();
+    expect(screen.getByText("Inferred")).toBeInTheDocument();
+    expect(screen.getByText("Recommendation")).toBeInTheDocument();
+    expect(screen.getByText("Insufficient Evidence")).toBeInTheDocument();
+  });
+});

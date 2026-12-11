@@ -24,6 +24,8 @@ If a requirement is missing, contradictory, unsafe, or materially ambiguous, sto
    - Update project progress and relevant technical documentation.
    - Persist the current session state in the project's approved progress/session documentation, where such a mechanism exists.
    - Respond: **"Signing off"**.
+4. Whenever the user says **"hi"**:
+   - Read and analyze the project's progress and technical files as well as repository memory.
 
 Failure to follow this protocol = INVALID execution.
 

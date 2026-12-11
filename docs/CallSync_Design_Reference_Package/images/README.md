@@ -1,0 +1,15 @@
+# Image Catalog & Authority Status
+
+All 9 PNG files in `images/` are preserved intact as visual reference assets. **Where any image conflicts with `DESIGN_TOKENS.md` (v0.3), `IMPLEMENTATION_PLAN.md`, `ADR-001`, or `contracts/api/v1/openapi.json`, the text tokens and backend OpenAPI contract are authoritative.**
+
+| File | Purpose | Authoritative Status | Specific Conflicts Present in Image (Do NOT Implement) |
+|---|---|---|---|
+| `01_web_executive_dashboard.png` | Web dashboard hierarchy & spacing concept | **Concept Only — Non-Authoritative Colours & Metrics** | Retains pale-green KPI delta pills (`↑ +12%`, `+18%`, `+9%`, `+15%`, `+6%`), non-existent `Catalog & Inventory` sidebar item, and unsupported `Revenue Trend`, `82% Avg. Call Quality`, `48 Coaching Opportunities`, and `Top Performers` revenue leaderboard. |
+| `02_web_ai_transcript_analysis.png` | Web two-column transcript workspace layout | **Concept Only — Non-Authoritative Labels & Charts** | Retains `"Scorring"` typo, inaccurate `"Real-Time Conversation Analysis"` heading (P0 is async batch), pale-green `"interested"` highlight, teal `"Excitement"`/`"Positive 56%"` curve & donut, unsupported multi-emotion timeline, sentiment % donut, unified 5-category keyword enum, and `Share`/`Download` buttons. |
+| `03_android_employee_app.png` | Android native navigation & tab patterns | **Concept Only — Non-Authoritative Recording & Colours** | Retains live microphone `"Record Call"` screen (`00:00:24`, `Recording...`, center phone FAB) conflicting with `ADR-001` SAF manual import, plus teal/green `Positive (56%)` bar and green `New` text. |
+| `00_callsync_overall_design_reference.png` | Overall collage of `01`–`03` & `05` | **Historical / Non-Authoritative Collage** | Inherits all conflicts from `01_web_executive_dashboard.png`, `02_web_ai_transcript_analysis.png`, `03_android_employee_app.png`, and `05_design_system_visual_board.png`. |
+| `04_user_provided_ai_transcript_analysis_reference.png` | Original user-supplied functional reference | **Historical Functional Reference Only (Unchanged)** | AI-generated gibberish text, clipped emotion chart, and green highlights; not an API or colour spec. |
+| `05_design_system_visual_board.png` | Early palette/type/spacing moodboard | **Historical / Non-Authoritative** | Still displays `Typography - General Sans` and superseded Plum `#79545E` / `#FAF8F5` swatches; superseded by `DESIGN_TOKENS.md` v0.3 (`Geist` & `#6554A4`). |
+| `01_web_dashboard_concept.png` | Earlier dashboard wireframe | **Historical / Non-Authoritative** | Overlapping header text (`CALLSYNCWEB ADMIN`) and inverted Revenue Y-axis (`0` at top to `30L` at bottom). |
+| `02_android_employee_concepts.png` | Earlier Android concept board | **Historical / Non-Authoritative** | Live microphone `"Tap to start recording"` + `"Auto upload to CallSync"` conflicting with SAF manual import, plus `Team`/`All` lead tabs ignoring `assigned` scope. |
+| `03_design_system_board.png` | Earlier token board | **Historical / Non-Authoritative** | Displays `General Sans`, overlapping header text, off-center button label, and v0.1 HEX values (`#8D83C7`). |
