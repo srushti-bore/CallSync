@@ -15,6 +15,21 @@ import {
   TableHeaderCell,
   TableRow,
 } from "@/components/ui/table";
+import {
+  buildInitiateUploadPayload,
+  buildUploadFileSignature,
+  classifyUploadConflict,
+  clearUploadAttempt,
+  computeBlobSha256Hex,
+  computeBytesSha256Hex,
+  DEFAULT_CHUNK_SIZE_BYTES,
+  getOrCreateUploadAttempt,
+  MAX_RECORDING_SIZE_BYTES,
+  parseValidatedDurationMs,
+  readBlobSliceAsArrayBuffer,
+  resolveAudioMimeType,
+  saveUploadAttempt,
+} from "@/features/recordings/upload";
 import { ApiClientError, bffFetch } from "@/lib/api/client";
 import {
   formatBytes,
@@ -23,14 +38,12 @@ import {
 } from "@/lib/formatting";
 import { useSessionContext } from "@/lib/organization-context/provider";
 import { hasPermission } from "@/lib/permissions";
-import type { ApiSchemas, RecordingResponse } from "@/types/api";
-
-async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", buffer);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
+import type {
+  InitiateUploadRequest,
+  InitiateUploadResponse,
+  RecordingCompleteResponse,
+  RecordingResponse,
+} from "@/types/api";
 
 export default function RecordingsListPage() {
   const { user, orgSwitchEpoch } = useSessionContext();
@@ -39,103 +52,178 @@ export default function RecordingsListPage() {
   const [recordings, setRecordings] = React.useState<RecordingResponse[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const actionAbortRef = React.useRef<AbortController | null>(null);
 
   // Manual audio upload modal state
   const [uploadOpen, setUploadOpen] = React.useState(false);
   const [file, setFile] = React.useState<File | null>(null);
   const [durationMs, setDurationMs] = React.useState("");
   const [uploadProgress, setUploadProgress] = React.useState<string | null>(null);
+  const [uploadError, setUploadError] = React.useState<string | null>(null);
   const [uploading, setUploading] = React.useState(false);
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
       const list = await bffFetch<RecordingResponse[]>(
-        "recordings?limit=50&offset=0"
+        "recordings?limit=50&offset=0",
+        { signal }
       );
+      if (signal?.aborted) return;
       setRecordings(list ?? []);
     } catch (err) {
+      if (signal?.aborted) return;
+      setRecordings([]);
       setError(
         err instanceof ApiClientError ? err.message : "Unable to load recordings."
       );
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
   React.useEffect(() => {
-    void load();
-  }, [load, orgSwitchEpoch]);
+    const controller = new AbortController();
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = controller;
+    setRecordings([]);
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, orgSwitchEpoch, user.active_organization_id]);
 
   async function handleManualImport(e: React.FormEvent) {
     e.preventDefault();
     if (!file) return;
+    const orgId = user.active_organization_id ?? "org";
+    const fileSig = buildUploadFileSignature(file);
+    const signal = actionAbortRef.current?.signal;
+
     setUploading(true);
+    setUploadError(null);
     setError(null);
-    setUploadProgress("Computing checksum…");
 
     try {
-      const fullBuffer = await file.arrayBuffer();
-      const sha256 = await sha256Hex(fullBuffer);
-      const idempotencyKey = `web-${Date.now()}-${sha256.slice(0, 12)}`;
+      // Validate file metadata & duration before slicing file bytes
+      if (file.size < 1 || file.size > MAX_RECORDING_SIZE_BYTES) {
+        throw new Error("Audio file must be between 1 byte and 100 MiB.");
+      }
+      resolveAudioMimeType(file.name, file.type);
+      parseValidatedDurationMs(durationMs);
+
+      const attempt = getOrCreateUploadAttempt(orgId, fileSig);
+
+      setUploadProgress("Computing checksum (streaming 1 MiB slices)…");
+      const sha256 = await computeBlobSha256Hex(file, DEFAULT_CHUNK_SIZE_BYTES, signal);
+      if (signal?.aborted) return;
+
+      const initiatePayload = buildInitiateUploadPayload({
+        filename: file.name,
+        browserMime: file.type,
+        fileSizeBytes: file.size,
+        sha256Checksum: sha256,
+        durationInput: durationMs,
+        organizationId: orgId,
+        attemptToken: attempt.attemptId,
+      });
 
       setUploadProgress("Creating chunked upload session…");
-      const session = await bffFetch<ApiSchemas["InitiateUploadResponse"]>(
+      const session = await bffFetch<InitiateUploadResponse, InitiateUploadRequest>(
         "recordings/upload-sessions",
         {
           method: "POST",
-          body: {
-            idempotency_key: idempotencyKey,
-            original_filename: file.name,
-            mime_type: file.type || "audio/mpeg",
-            file_size_bytes: file.size,
-            sha256_checksum: sha256,
-            duration_ms: durationMs.trim() ? Number(durationMs) : null,
-          },
+          body: initiatePayload,
+          signal,
         }
       );
+      if (signal?.aborted) return;
 
-      const chunkSize = Math.max(65536, session.chunk_size_bytes || 1048576);
-      const totalChunks = Math.ceil(fullBuffer.byteLength / chunkSize);
+      const chunkSize = Math.max(1024, session.chunk_size_bytes || DEFAULT_CHUNK_SIZE_BYTES);
+      const totalChunks = Math.ceil(file.size / chunkSize);
+      const confirmedSet = new Set(
+        attempt.sessionId === session.session_id ? attempt.uploadedChunks : []
+      );
+      saveUploadAttempt({
+        ...attempt,
+        sessionId: session.session_id,
+        chunkSizeBytes: chunkSize,
+        totalChunks,
+        uploadedChunks: Array.from(confirmedSet),
+        expiresAt: session.expires_at,
+      });
 
       for (let idx = 0; idx < totalChunks; idx += 1) {
+        if (signal?.aborted) return;
+        if (confirmedSet.has(idx)) {
+          setUploadProgress(`Skipping confirmed chunk ${idx + 1} of ${totalChunks}…`);
+          continue;
+        }
         const start = idx * chunkSize;
-        const end = Math.min(fullBuffer.byteLength, start + chunkSize);
-        const slice = fullBuffer.slice(start, end);
-        const chunkHash = await sha256Hex(slice);
+        const end = Math.min(file.size, start + chunkSize);
+        const sliceBuf = await readBlobSliceAsArrayBuffer(file.slice(start, end));
+        const chunkHash = await computeBytesSha256Hex(new Uint8Array(sliceBuf));
 
         setUploadProgress(`Uploading chunk ${idx + 1} of ${totalChunks}…`);
         await bffFetch(
           `recordings/upload-sessions/${session.session_id}/chunks/${idx}`,
           {
             method: "PUT",
-            body: slice,
+            body: sliceBuf,
             headers: {
               "Content-Type": "application/octet-stream",
               "X-Chunk-SHA256": chunkHash,
             },
+            signal,
           }
         );
+
+        confirmedSet.add(idx);
+        saveUploadAttempt({
+          ...attempt,
+          sessionId: session.session_id,
+          chunkSizeBytes: chunkSize,
+          totalChunks,
+          uploadedChunks: Array.from(confirmedSet),
+          expiresAt: session.expires_at,
+        });
       }
 
       setUploadProgress("Finalizing recording and queueing processing…");
-      await bffFetch(`recordings/upload-sessions/${session.session_id}/complete`, {
-        method: "POST",
-      });
+      await bffFetch<RecordingCompleteResponse>(
+        `recordings/upload-sessions/${session.session_id}/complete`,
+        {
+          method: "POST",
+          signal,
+        }
+      );
 
+      clearUploadAttempt(orgId, fileSig);
       setUploadOpen(false);
       setFile(null);
       setDurationMs("");
       setUploadProgress(null);
-      await load();
+      setUploadError(null);
+      await load(signal);
     } catch (err) {
+      if (signal?.aborted) return;
       setUploadProgress(null);
-      setError(
-        err instanceof ApiClientError ? err.message : "Audio import failed."
-      );
+      if (err instanceof ApiClientError && err.status === 409) {
+        const conflict = classifyUploadConflict(err.message);
+        clearUploadAttempt(orgId, fileSig);
+        setUploadError(conflict.userMessage);
+        setError(conflict.userMessage);
+      } else {
+        const msg =
+          err instanceof ApiClientError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Audio import failed.";
+        setUploadError(msg);
+        setError(msg);
+      }
     } finally {
-      setUploading(false);
+      if (!signal?.aborted) setUploading(false);
     }
   }
 
@@ -202,7 +290,7 @@ export default function RecordingsListPage() {
                   <p className="font-medium text-[var(--text-primary)]">
                     {rec.original_filename}
                   </p>
-                  <p className="mt-0.5 tabular-nums text-[11px] text-[var(--text-muted)]">
+                  <p className="mt-0.5 tabular-nums text-xs text-[var(--text-muted)]">
                     {formatDurationMs(rec.duration_ms)} •{" "}
                     {formatBytes(rec.file_size_bytes)} • {rec.source_type}
                   </p>
@@ -285,8 +373,11 @@ export default function RecordingsListPage() {
                 id="rec-file"
                 type="file"
                 required
-                accept="audio/*"
-                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                accept=".mp3,.wav,.m4a,.mp4,.aac,.ogg,.opus,.webm,.flac,audio/*"
+                onChange={(e) => {
+                  setFile(e.target.files?.[0] ?? null);
+                  setUploadError(null);
+                }}
                 className="mt-1 pt-1.5"
               />
             </div>
@@ -295,13 +386,23 @@ export default function RecordingsListPage() {
               <Input
                 id="rec-dur"
                 type="number"
-                min={0}
+                min={1}
+                max={7200000}
+                step={1}
                 value={durationMs}
                 onChange={(e) => setDurationMs(e.target.value)}
                 placeholder="180000"
                 className="mt-1"
               />
             </div>
+            {uploadError ? (
+              <p
+                role="alert"
+                className="rounded-[var(--radius-sm)] border border-[var(--status-negative-border)] bg-[var(--status-negative-bg)] p-2.5 text-xs text-[var(--status-negative-text)]"
+              >
+                {uploadError}
+              </p>
+            ) : null}
             {uploadProgress ? (
               <p className="rounded-[var(--radius-sm)] bg-[var(--status-info-bg)] p-2.5 text-xs text-[var(--status-info-text)]">
                 {uploadProgress}

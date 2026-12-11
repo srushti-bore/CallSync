@@ -15,37 +15,49 @@ import {
 import { ApiClientError, bffFetch } from "@/lib/api/client";
 import { formatDateTime } from "@/lib/formatting";
 import { useSessionContext } from "@/lib/organization-context/provider";
+import { hasPermission } from "@/lib/permissions";
 import type { AsyncJobRunResponse } from "@/types/api";
 
 export default function ProcessingJobsPage() {
-  const { orgSwitchEpoch } = useSessionContext();
+  const { user, orgSwitchEpoch } = useSessionContext();
+  const canReplay = hasPermission(user.permissions, "recordings:upload");
   const [jobs, setJobs] = React.useState<AsyncJobRunResponse[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const actionAbortRef = React.useRef<AbortController | null>(null);
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
       const data = await bffFetch<AsyncJobRunResponse[]>(
-        "recordings/jobs?limit=50&offset=0"
+        "recordings/jobs?limit=50&offset=0",
+        { signal }
       );
+      if (signal?.aborted) return;
       setJobs(data ?? []);
     } catch (err) {
+      if (signal?.aborted) return;
+      setJobs([]);
       setError(
         err instanceof ApiClientError
           ? err.message
           : "Unable to load processing jobs."
       );
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
   React.useEffect(() => {
-    void load();
-  }, [load, orgSwitchEpoch]);
+    const controller = new AbortController();
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = controller;
+    setJobs([]);
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, orgSwitchEpoch, user.active_organization_id]);
 
   async function handleReplay(jobId: string) {
     setError(null);
@@ -53,7 +65,7 @@ export default function ProcessingJobsPage() {
     try {
       await bffFetch(`recordings/jobs/${jobId}/replay`, { method: "POST" });
       setNotice(`Job ${jobId.slice(0, 8)} re-queued idempotently.`);
-      await load();
+      await load(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
         err instanceof ApiClientError ? err.message : "Unable to replay job."
@@ -119,7 +131,7 @@ export default function ProcessingJobsPage() {
                     {job.status}
                   </Badge>
                   {job.last_error_code ? (
-                    <p className="mt-0.5 text-[11px] text-[var(--status-negative-text)]">
+                    <p className="mt-0.5 text-xs text-[var(--status-negative-text)]">
                       {job.last_error_code}: {job.last_error_message}
                     </p>
                   ) : null}
@@ -131,9 +143,10 @@ export default function ProcessingJobsPage() {
                   {formatDateTime(job.created_at)}
                 </TableCell>
                 <TableCell className="text-right">
-                  {job.status === "failed" ||
-                  job.status === "dead_lettered" ||
-                  job.dispatch_status === "failed" ? (
+                  {canReplay &&
+                  (job.status === "failed" ||
+                    job.status === "dead_lettered" ||
+                    job.dispatch_status === "failed") ? (
                     <Button
                       variant="secondary"
                       size="sm"

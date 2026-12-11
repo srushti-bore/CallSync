@@ -25,11 +25,16 @@ import { ApiClientError, bffFetch } from "@/lib/api/client";
 import { useSessionContext } from "@/lib/organization-context/provider";
 import { hasPermission } from "@/lib/permissions";
 import type {
+  CreateInvitationRequest,
+  CreateOrgUnitRequest,
+  CreateRoleRequest,
   EmployeeImportJobResponse,
+  EmployeeImportPreviewRequest,
   InvitationResponse,
   MembershipResponse,
   OrgUnitResponse,
   RoleResponse,
+  UpdateMembershipRequest,
 } from "@/types/api";
 
 export default function TeamAndRolesPage() {
@@ -63,36 +68,61 @@ export default function TeamAndRolesPage() {
   );
   const [importPreview, setImportPreview] =
     React.useState<EmployeeImportJobResponse | null>(null);
+  const actionAbortRef = React.useRef<AbortController | null>(null);
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [mList, rList, uList, invList] = await Promise.all([
-        bffFetch<MembershipResponse[]>("organizations/memberships"),
-        bffFetch<RoleResponse[]>("organizations/roles"),
-        bffFetch<OrgUnitResponse[]>("organizations/units"),
-        bffFetch<InvitationResponse[]>("organizations/invitations"),
-      ]);
-      setMemberships(mList ?? []);
-      setRoles(rList ?? []);
-      setUnits(uList ?? []);
-      setInvitations(invList ?? []);
-      if (rList && rList.length > 0 && !inviteRoleId) {
-        setInviteRoleId(rList[0].id);
+  const load = React.useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [mList, rList, uList, invList] = await Promise.all([
+          bffFetch<MembershipResponse[]>("organizations/memberships", { signal }),
+          bffFetch<RoleResponse[]>("organizations/roles", { signal }),
+          bffFetch<OrgUnitResponse[]>("organizations/units", { signal }),
+          bffFetch<InvitationResponse[]>("organizations/invitations", { signal }),
+        ]);
+        if (signal?.aborted) return;
+        setMemberships(mList ?? []);
+        setRoles(rList ?? []);
+        setUnits(uList ?? []);
+        setInvitations(invList ?? []);
+        if (rList && rList.length > 0) {
+          setInviteRoleId((prev) =>
+            prev && rList.some((r) => r.id === prev) ? prev : rList[0].id
+          );
+        } else {
+          setInviteRoleId("");
+        }
+      } catch (err) {
+        if (signal?.aborted) return;
+        setMemberships([]);
+        setRoles([]);
+        setUnits([]);
+        setInvitations([]);
+        setInviteRoleId("");
+        setError(
+          err instanceof ApiClientError ? err.message : "Failed to load team data."
+        );
+      } finally {
+        if (!signal?.aborted) setLoading(false);
       }
-    } catch (err) {
-      setError(
-        err instanceof ApiClientError ? err.message : "Failed to load team data."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [inviteRoleId]);
+    },
+    []
+  );
 
   React.useEffect(() => {
-    void load();
-  }, [load, orgSwitchEpoch]);
+    const controller = new AbortController();
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = controller;
+    setMemberships([]);
+    setRoles([]);
+    setUnits([]);
+    setInvitations([]);
+    setInviteRoleId("");
+    setImportPreview(null);
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, orgSwitchEpoch, user.active_organization_id]);
 
   async function handleUpdateMembership(
     membershipId: string,
@@ -101,12 +131,14 @@ export default function TeamAndRolesPage() {
     setError(null);
     setNotice(null);
     try {
-      await bffFetch(`organizations/memberships/${membershipId}`, {
+      await bffFetch<MembershipResponse, UpdateMembershipRequest>(
+        `organizations/memberships/${membershipId}`,
+        {
         method: "PATCH",
         body: patch,
       });
       setNotice("Membership updated.");
-      await load();
+      await load(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
         err instanceof ApiClientError ? err.message : "Unable to update member."
@@ -119,7 +151,9 @@ export default function TeamAndRolesPage() {
     setError(null);
     setNotice(null);
     try {
-      await bffFetch("organizations/invitations", {
+      await bffFetch<InvitationResponse, CreateInvitationRequest>(
+        "organizations/invitations",
+        {
         method: "POST",
         body: {
           email: inviteEmail.trim(),
@@ -130,7 +164,7 @@ export default function TeamAndRolesPage() {
       setInviteEmail("");
       setInviteName("");
       setNotice("Invitation created.");
-      await load();
+      await load(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
         err instanceof ApiClientError ? err.message : "Unable to send invitation."
@@ -143,13 +177,15 @@ export default function TeamAndRolesPage() {
     setError(null);
     setNotice(null);
     try {
-      await bffFetch("organizations/units", {
+      await bffFetch<OrgUnitResponse, CreateOrgUnitRequest>(
+        "organizations/units",
+        {
         method: "POST",
         body: { name: unitName.trim(), unit_type: unitType },
       });
       setUnitName("");
       setNotice("Org unit created.");
-      await load();
+      await load(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
         err instanceof ApiClientError ? err.message : "Unable to create unit."
@@ -162,7 +198,7 @@ export default function TeamAndRolesPage() {
     setError(null);
     setNotice(null);
     try {
-      await bffFetch("organizations/roles", {
+      await bffFetch<RoleResponse, CreateRoleRequest>("organizations/roles", {
         method: "POST",
         body: {
           name: roleName.trim(),
@@ -175,7 +211,7 @@ export default function TeamAndRolesPage() {
       });
       setRoleName("");
       setNotice("Role created.");
-      await load();
+      await load(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
         err instanceof ApiClientError ? err.message : "Unable to create role."
@@ -188,9 +224,10 @@ export default function TeamAndRolesPage() {
     setError(null);
     setNotice(null);
     try {
-      const preview = await bffFetch<EmployeeImportJobResponse>(
-        "organizations/employee-imports/preview",
-        {
+      const preview = await bffFetch<
+        EmployeeImportJobResponse,
+        EmployeeImportPreviewRequest
+      >("organizations/employee-imports/preview", {
           method: "POST",
           body: { csv_content: csvContent },
         }
@@ -213,7 +250,7 @@ export default function TeamAndRolesPage() {
       );
       setImportPreview(done);
       setNotice("Employee CSV import committed.");
-      await load();
+      await load(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
         err instanceof ApiClientError ? err.message : "CSV commit failed."
@@ -396,7 +433,7 @@ export default function TeamAndRolesPage() {
                     <span className="font-semibold">{r.name}</span>
                     <Badge variant="brand">scope: {r.scope}</Badge>
                   </div>
-                  <p className="mt-1.5 font-mono text-[11px] text-[var(--text-muted)]">
+                  <p className="mt-1.5 font-mono text-xs text-[var(--text-muted)]">
                     {r.permissions.join(", ")}
                   </p>
                 </div>

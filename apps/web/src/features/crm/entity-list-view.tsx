@@ -23,7 +23,12 @@ import {
 import { ApiClientError, bffFetch } from "@/lib/api/client";
 import { useSessionContext } from "@/lib/organization-context/provider";
 import { canAccessCrmWrite } from "@/lib/permissions";
-import type { CustomFieldResponse } from "@/types/api";
+import type {
+  AccountCreateRequest,
+  ContactCreateRequest,
+  CustomFieldResponse,
+  LeadCreateRequest,
+} from "@/types/api";
 
 type CrmRecordRow = {
   id: string;
@@ -49,35 +54,53 @@ export function CrmDirectoryView({ entityKey }: { entityKey: DirectoryEntityKey 
   const [allowDuplicate, setAllowDuplicate] = React.useState(false);
   const [duplicateConflict, setDuplicateConflict] = React.useState<string | null>(null);
   const [creating, setCreating] = React.useState(false);
+  const actionAbortRef = React.useRef<AbortController | null>(null);
 
-  const loadData = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [listRes, cfRes] = await Promise.all([
-        bffFetch<CrmRecordRow[]>(
-          `crm/${cfg.apiSegment}?limit=50&offset=0&include_archived=${includeArchived}`
-        ),
-        bffFetch<CustomFieldResponse[]>(
-          `crm/custom-fields?entity_type=${entityKey}`
-        ),
-      ]);
-      setRows(listRes ?? []);
-      setCustomFields(cfRes ?? []);
-    } catch (err) {
-      setError(
-        err instanceof ApiClientError
-          ? err.message
-          : `Failed to load ${cfg.pluralLabel.toLowerCase()}.`
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [cfg.apiSegment, cfg.pluralLabel, entityKey, includeArchived]);
+  const loadData = React.useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [listRes, cfRes] = await Promise.all([
+          bffFetch<CrmRecordRow[]>(
+            `crm/${cfg.apiSegment}?limit=50&offset=0&include_archived=${includeArchived}`,
+            { signal }
+          ),
+          bffFetch<CustomFieldResponse[]>(
+            `crm/custom-fields?entity_type=${entityKey}`,
+            { signal }
+          ),
+        ]);
+        if (signal?.aborted) return;
+        setRows(listRes ?? []);
+        setCustomFields(cfRes ?? []);
+      } catch (err) {
+        if (signal?.aborted) return;
+        setRows([]);
+        setCustomFields([]);
+        setError(
+          err instanceof ApiClientError
+            ? err.message
+            : `Failed to load ${cfg.pluralLabel.toLowerCase()}.`
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [cfg.apiSegment, cfg.pluralLabel, entityKey, includeArchived]
+  );
 
   React.useEffect(() => {
-    void loadData();
-  }, [loadData, orgSwitchEpoch]);
+    const controller = new AbortController();
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = controller;
+    setRows([]);
+    setCustomFields([]);
+    void loadData(controller.signal);
+    return () => controller.abort();
+  }, [loadData, orgSwitchEpoch, user.active_organization_id]);
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -97,15 +120,27 @@ export function CrmDirectoryView({ entityKey }: { entityKey: DirectoryEntityKey 
     }
 
     try {
-      await bffFetch(`crm/${cfg.apiSegment}`, {
-        method: "POST",
-        body: payload,
-      });
+      if (entityKey === "account") {
+        await bffFetch<CrmRecordRow, AccountCreateRequest>(`crm/${cfg.apiSegment}`, {
+          method: "POST",
+          body: payload as unknown as AccountCreateRequest,
+        });
+      } else if (entityKey === "contact") {
+        await bffFetch<CrmRecordRow, ContactCreateRequest>(`crm/${cfg.apiSegment}`, {
+          method: "POST",
+          body: payload as unknown as ContactCreateRequest,
+        });
+      } else {
+        await bffFetch<CrmRecordRow, LeadCreateRequest>(`crm/${cfg.apiSegment}`, {
+          method: "POST",
+          body: payload as unknown as LeadCreateRequest,
+        });
+      }
       setCreateOpen(false);
       setFormValues({});
       setCustomValues({});
       setAllowDuplicate(false);
-      await loadData();
+      await loadData(actionAbortRef.current?.signal);
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 409) {
         setDuplicateConflict(

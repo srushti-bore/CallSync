@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { ApiClientError, bffFetch } from "@/lib/api/client";
+import type { AcceptInvitationRequest } from "@/types/api";
 
 export default function AcceptInvitationPage() {
   const router = useRouter();
@@ -27,7 +28,7 @@ export default function AcceptInvitationPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await bffFetch("accept-invitation", {
+      await bffFetch<unknown, AcceptInvitationRequest>("accept-invitation", {
         method: "POST",
         isAuthRoute: true,
         body: {

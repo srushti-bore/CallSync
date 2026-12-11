@@ -1,9 +1,12 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { backendFetch } from "@/lib/api/server";
+import { validateCsrfRequest } from "@/lib/auth/csrf";
 import { setSessionCookies } from "@/lib/auth/cookies";
 import type { ApiSchemas } from "@/types/api";
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
+  const csrfFailure = validateCsrfRequest(request);
+  if (csrfFailure) return csrfFailure;
   const body = await request.json().catch(() => null);
   const res = await backendFetch<ApiSchemas["TokenResponse"]>(
     "/organizations/invitations/accept",

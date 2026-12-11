@@ -21,10 +21,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/empty-state";
 import { Input, Label } from "@/components/ui/input";
 import {
   buildCrmLinkPayload,
+  buildLegalHoldPayload,
+  buildMatchCandidateReviewPayload,
   canReviewMatchCandidate,
 } from "@/features/recordings/crm-link";
 import { ApiClientError, bffFetch } from "@/lib/api/client";
@@ -32,8 +35,13 @@ import { formatBytes, formatDateTime, formatDurationMs } from "@/lib/formatting"
 import { useSessionContext } from "@/lib/organization-context/provider";
 import { canAccessCrmWrite, hasPermission } from "@/lib/permissions";
 import type {
+  DeletionRequestBody,
+  DeletionRequestResponse,
+  LegalHoldRequest,
   MatchCandidateResponse,
+  MatchCandidateReviewRequest,
   PlaybackUrlResponse,
+  RecordingCrmLinkRequest,
   RecordingResponse,
 } from "@/types/api";
 
@@ -45,10 +53,7 @@ export function RecordingDetailClient({
   const { user, orgSwitchEpoch } = useSessionContext();
   const canWriteCrm = canAccessCrmWrite(user.permissions);
   const canDeleteRec = hasPermission(user.permissions, "recordings:delete");
-  const canManageHold = hasPermission(user.permissions, [
-    "org:update",
-    "recordings:delete",
-  ]);
+  const canManageHold = hasPermission(user.permissions, "recordings:delete");
 
   const [recording, setRecording] = React.useState<RecordingResponse | null>(null);
   const [candidates, setCandidates] = React.useState<MatchCandidateResponse[]>(
@@ -63,73 +68,115 @@ export function RecordingDetailClient({
   const [opportunityId, setOpportunityId] = React.useState("");
   const [linkReason, setLinkReason] = React.useState("Manual CRM re-link");
   const [deleteReason, setDeleteReason] = React.useState("");
+  const [holdDialogOpen, setHoldDialogOpen] = React.useState(false);
+  const [holdReason, setHoldReason] = React.useState("");
+  const [holdError, setHoldError] = React.useState<string | null>(null);
 
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const actionAbortRef = React.useRef<AbortController | null>(null);
+  const epochRef = React.useRef(orgSwitchEpoch);
+  epochRef.current = orgSwitchEpoch;
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [rec, matchList] = await Promise.all([
-        bffFetch<RecordingResponse>(`recordings/${recordingId}`),
-        bffFetch<MatchCandidateResponse[]>(
-          `recordings/${recordingId}/match-candidates`
-        ),
-      ]);
-      setRecording(rec);
-      setCandidates(matchList ?? []);
-      setAccountId(rec.account_id ?? "");
-      setContactId(rec.contact_id ?? "");
-      setLeadId(rec.lead_id ?? "");
-      setOpportunityId(rec.opportunity_id ?? "");
-    } catch (err) {
-      setError(
-        err instanceof ApiClientError ? err.message : "Failed to load recording."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [recordingId]);
+  const load = React.useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [rec, matchList] = await Promise.all([
+          bffFetch<RecordingResponse>(`recordings/${recordingId}`, { signal }),
+          bffFetch<MatchCandidateResponse[]>(
+            `recordings/${recordingId}/match-candidates`,
+            { signal }
+          ),
+        ]);
+        if (signal?.aborted) return;
+        setRecording(rec);
+        setCandidates(matchList ?? []);
+        setAccountId(rec.account_id ?? "");
+        setContactId(rec.contact_id ?? "");
+        setLeadId(rec.lead_id ?? "");
+        setOpportunityId(rec.opportunity_id ?? "");
+      } catch (err) {
+        if (signal?.aborted) return;
+        setRecording(null);
+        setCandidates([]);
+        setError(
+          err instanceof ApiClientError ? err.message : "Failed to load recording."
+        );
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [recordingId]
+  );
 
   React.useEffect(() => {
-    void load();
-  }, [load, orgSwitchEpoch]);
+    const controller = new AbortController();
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = controller;
+    setRecording(null);
+    setCandidates([]);
+    setPlaybackUrl(null);
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, orgSwitchEpoch, user.active_organization_id]);
 
   async function fetchPlaybackUrl() {
     setError(null);
+    const requestEpoch = epochRef.current;
+    const signal = actionAbortRef.current?.signal;
     try {
       const res = await bffFetch<PlaybackUrlResponse>(
-        `recordings/${recordingId}/playback-url`
+        `recordings/${recordingId}/playback-url`,
+        { signal }
       );
+      if (signal?.aborted || requestEpoch !== epochRef.current) return;
       setPlaybackUrl(res.url);
     } catch (err) {
+      if (signal?.aborted || requestEpoch !== epochRef.current) return;
       setError(
         err instanceof ApiClientError ? err.message : "Playback URL unavailable."
       );
     }
   }
 
-  async function handleToggleLegalHold() {
+  async function handleToggleLegalHold(e: React.FormEvent) {
+    e.preventDefault();
     if (!recording) return;
+    setHoldError(null);
+    let payload: LegalHoldRequest;
+    try {
+      payload = buildLegalHoldPayload({
+        legalHold: !recording.legal_hold,
+        reason: holdReason,
+      });
+    } catch (err) {
+      setHoldError(err instanceof Error ? err.message : "Invalid legal hold reason.");
+      return;
+    }
+
     setSaving(true);
     setError(null);
     setNotice(null);
     try {
-      const updated = await bffFetch<RecordingResponse>(
+      const updated = await bffFetch<RecordingResponse, LegalHoldRequest>(
         `recordings/${recordingId}/legal-hold`,
-        { method: "PUT", body: { legal_hold: !recording.legal_hold } }
+        { method: "PUT", body: payload }
       );
       setRecording(updated);
+      setHoldDialogOpen(false);
+      setHoldReason("");
       setNotice(
         updated.legal_hold ? "Legal hold enabled." : "Legal hold released."
       );
     } catch (err) {
-      setError(
-        err instanceof ApiClientError ? err.message : "Unable to update legal hold."
-      );
+      const msg =
+        err instanceof ApiClientError ? err.message : "Unable to update legal hold.";
+      setHoldError(msg);
+      setError(msg);
     } finally {
       setSaving(false);
     }
@@ -148,7 +195,7 @@ export function RecordingDetailClient({
         opportunityId,
         reason: linkReason,
       });
-      const updated = await bffFetch<RecordingResponse>(
+      const updated = await bffFetch<RecordingResponse, RecordingCrmLinkRequest>(
         `recordings/${recordingId}/crm-link`,
         { method: "PATCH", body: payload }
       );
@@ -165,21 +212,26 @@ export function RecordingDetailClient({
 
   async function handleReviewCandidate(
     candidateId: string,
-    decision: "selected" | "rejected"
+    decision: "select" | "reject"
   ) {
     setSaving(true);
     setError(null);
     setNotice(null);
     try {
-      await bffFetch(
+      const payload = buildMatchCandidateReviewPayload(decision);
+      await bffFetch<MatchCandidateResponse, MatchCandidateReviewRequest>(
         `recordings/${recordingId}/match-candidates/${candidateId}/review`,
         {
           method: "POST",
-          body: { decision },
+          body: payload,
         }
       );
-      setNotice(`Match candidate marked ${decision}.`);
-      await load();
+      setNotice(
+        decision === "select"
+          ? "Match candidate selected and linked."
+          : "Match candidate rejected."
+      );
+      await load(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
         err instanceof ApiClientError
@@ -197,13 +249,16 @@ export function RecordingDetailClient({
     setSaving(true);
     setError(null);
     try {
-      await bffFetch(`recordings/${recordingId}/delete`, {
-        method: "POST",
-        body: { reason: deleteReason.trim() },
-      });
+      await bffFetch<DeletionRequestResponse, DeletionRequestBody>(
+        `recordings/${recordingId}/delete`,
+        {
+          method: "POST",
+          body: { reason: deleteReason.trim() },
+        }
+      );
       setDeleteReason("");
       setNotice("Deletion request processed.");
-      await load();
+      await load(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
         err instanceof ApiClientError ? err.message : "Deletion request blocked."
@@ -259,7 +314,11 @@ export function RecordingDetailClient({
               variant="secondary"
               size="sm"
               disabled={saving}
-              onClick={() => void handleToggleLegalHold()}
+              onClick={() => {
+                setHoldError(null);
+                setHoldReason("");
+                setHoldDialogOpen(true);
+              }}
             >
               <Shield className="h-3.5 w-3.5" />
               {recording.legal_hold ? "Release Legal Hold" : "Place Legal Hold"}
@@ -402,7 +461,7 @@ export function RecordingDetailClient({
                     <div>
                       <div className="flex items-center gap-2">
                         <Badge variant="brand">{cand.entity_type}</Badge>
-                        <span className="font-mono text-[11px]">
+                        <span className="font-mono text-xs">
                           {cand.entity_id}
                         </span>
                         <Badge
@@ -430,7 +489,7 @@ export function RecordingDetailClient({
                         variant="soft"
                         disabled={!reviewable || saving}
                         onClick={() =>
-                          void handleReviewCandidate(cand.id, "selected")
+                          void handleReviewCandidate(cand.id, "select")
                         }
                       >
                         <Check className="h-3.5 w-3.5" />
@@ -441,7 +500,7 @@ export function RecordingDetailClient({
                         variant="danger"
                         disabled={!reviewable || saving}
                         onClick={() =>
-                          void handleReviewCandidate(cand.id, "rejected")
+                          void handleReviewCandidate(cand.id, "reject")
                         }
                       >
                         <X className="h-3.5 w-3.5" />
@@ -499,6 +558,50 @@ export function RecordingDetailClient({
           </CardContent>
         </Card>
       ) : null}
+
+      <Dialog open={holdDialogOpen} onOpenChange={setHoldDialogOpen}>
+        <DialogContent
+          title={recording.legal_hold ? "Release Legal Hold" : "Place Legal Hold"}
+          description="Audited retention governance change via PUT /recordings/{id}/legal-hold."
+        >
+          <form onSubmit={handleToggleLegalHold} className="space-y-3.5">
+            <div>
+              <Label htmlFor="hold-reason">Governance Reason * (3–240 chars)</Label>
+              <Input
+                id="hold-reason"
+                required
+                minLength={3}
+                maxLength={240}
+                value={holdReason}
+                onChange={(e) => setHoldReason(e.target.value)}
+                placeholder={
+                  recording.legal_hold
+                    ? "Dispute resolved; release retention hold"
+                    : "Pending customer dispute / compliance audit"
+                }
+                className="mt-1"
+              />
+            </div>
+            {holdError ? (
+              <p role="alert" className="text-xs text-[var(--status-negative-text)]">
+                {holdError}
+              </p>
+            ) : null}
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" onClick={() => setHoldDialogOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={saving}>
+                {saving
+                  ? "Saving…"
+                  : recording.legal_hold
+                    ? "Confirm Release"
+                    : "Confirm Legal Hold"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

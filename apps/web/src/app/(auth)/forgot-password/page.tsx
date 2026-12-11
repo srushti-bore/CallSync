@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { ApiClientError, bffFetch } from "@/lib/api/client";
+import type { PasswordResetAcceptedResponse, PasswordResetRequest } from "@/types/api";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = React.useState("");
@@ -25,7 +26,9 @@ export default function ForgotPasswordPage() {
     setMessage(null);
     setSubmitting(true);
     try {
-      const res = await bffFetch<{ message?: string }>("password-reset/request", {
+      const res = await bffFetch<PasswordResetAcceptedResponse, PasswordResetRequest>(
+        "password-reset/request",
+        {
         method: "POST",
         isAuthRoute: true,
         body: { email: email.trim() },

@@ -15,7 +15,12 @@ import { Input, Label, NativeSelect } from "@/components/ui/input";
 import { ApiClientError, bffFetch } from "@/lib/api/client";
 import { useSessionContext } from "@/lib/organization-context/provider";
 import { canAccessCrmMerge, hasPermission } from "@/lib/permissions";
-import type { CustomFieldResponse, MergeLineageResponse } from "@/types/api";
+import type {
+  CustomFieldCreateRequest,
+  CustomFieldResponse,
+  MergeLineageResponse,
+  MergeRecordsRequest,
+} from "@/types/api";
 
 export default function MergeAndCustomFieldsPage() {
   const { user, orgSwitchEpoch } = useSessionContext();
@@ -42,19 +47,29 @@ export default function MergeAndCustomFieldsPage() {
   const [cfType, setCfType] = React.useState("text");
   const [cfRequired, setCfRequired] = React.useState(false);
   const [cfSaving, setCfSaving] = React.useState(false);
+  const actionAbortRef = React.useRef<AbortController | null>(null);
 
-  const loadCustomFields = React.useCallback(async () => {
+  const loadCustomFields = React.useCallback(async (signal?: AbortSignal) => {
     try {
-      const list = await bffFetch<CustomFieldResponse[]>("crm/custom-fields");
+      const list = await bffFetch<CustomFieldResponse[]>("crm/custom-fields", {
+        signal,
+      });
+      if (signal?.aborted) return;
       setFields(list ?? []);
     } catch {
-      // Ignore if unreadable
+      if (!signal?.aborted) setFields([]);
     }
   }, []);
 
   React.useEffect(() => {
-    void loadCustomFields();
-  }, [loadCustomFields, orgSwitchEpoch]);
+    const controller = new AbortController();
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = controller;
+    setFields([]);
+    setMergeResult(null);
+    void loadCustomFields(controller.signal);
+    return () => controller.abort();
+  }, [loadCustomFields, orgSwitchEpoch, user.active_organization_id]);
 
   async function handleMerge(e: React.FormEvent) {
     e.preventDefault();
@@ -62,7 +77,9 @@ export default function MergeAndCustomFieldsPage() {
     setMergeError(null);
     setMergeResult(null);
     try {
-      const lineage = await bffFetch<MergeLineageResponse>("crm/merge", {
+      const lineage = await bffFetch<MergeLineageResponse, MergeRecordsRequest>(
+        "crm/merge",
+        {
         method: "POST",
         body: {
           entity_type: entityType,
@@ -86,7 +103,9 @@ export default function MergeAndCustomFieldsPage() {
     e.preventDefault();
     setCfSaving(true);
     try {
-      await bffFetch<CustomFieldResponse>("crm/custom-fields", {
+      await bffFetch<CustomFieldResponse, CustomFieldCreateRequest>(
+        "crm/custom-fields",
+        {
         method: "POST",
         body: {
           entity_type: cfEntity,
@@ -100,7 +119,7 @@ export default function MergeAndCustomFieldsPage() {
       setCfKey("");
       setCfLabel("");
       setCfRequired(false);
-      await loadCustomFields();
+      await loadCustomFields(actionAbortRef.current?.signal);
     } catch (err) {
       setMergeError(
         err instanceof ApiClientError
@@ -222,7 +241,7 @@ export default function MergeAndCustomFieldsPage() {
                       <span className="font-medium text-[var(--text-primary)]">
                         {f.label}
                       </span>{" "}
-                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                      <span className="font-mono text-xs text-[var(--text-muted)]">
                         ({f.field_key})
                       </span>
                     </div>

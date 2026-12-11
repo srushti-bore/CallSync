@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/card";
 import { Input, Label, NativeSelect } from "@/components/ui/input";
 import { ApiClientError, bffFetch } from "@/lib/api/client";
+import type { MeResponse, RegisterOrganizationRequest } from "@/types/api";
 
 const INDUSTRIES = [
   "general_b2b",
@@ -40,7 +41,9 @@ export default function RegisterOrganizationPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await bffFetch("register-organization", {
+      await bffFetch<MeResponse, RegisterOrganizationRequest>(
+        "register-organization",
+        {
         method: "POST",
         isAuthRoute: true,
         body: {

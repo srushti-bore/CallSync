@@ -20,7 +20,9 @@ import { formatCurrency, formatDate } from "@/lib/formatting";
 import { useSessionContext } from "@/lib/organization-context/provider";
 import { canAccessCrmWrite } from "@/lib/permissions";
 import type {
+  OpportunityCreateRequest,
   OpportunityResponse,
+  OpportunityStageTransitionRequest,
   PipelineResponse,
   PipelineStageResponse,
 } from "@/types/api";
@@ -52,37 +54,63 @@ export default function OpportunitiesPage() {
   const [lostReason, setLostReason] = React.useState("");
   const [transitionError, setTransitionError] = React.useState<string | null>(null);
   const [transitioning, setTransitioning] = React.useState(false);
+  const actionAbortRef = React.useRef<AbortController | null>(null);
 
-  const loadData = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [oppsRes, pipesRes] = await Promise.all([
-        bffFetch<OpportunityResponse[]>(
-          `crm/opportunities?limit=50&offset=0&include_archived=${includeArchived}`
-        ),
-        bffFetch<PipelineResponse[]>("crm/pipelines"),
-      ]);
-      setOpportunities(oppsRes ?? []);
-      setPipelines(pipesRes ?? []);
-      if (!selectedPipelineId && pipesRes && pipesRes.length > 0) {
-        const def = pipesRes.find((p) => p.is_default) ?? pipesRes[0];
-        setSelectedPipelineId(def.id);
+  const loadData = React.useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [oppsRes, pipesRes] = await Promise.all([
+          bffFetch<OpportunityResponse[]>(
+            `crm/opportunities?limit=50&offset=0&include_archived=${includeArchived}`,
+            { signal }
+          ),
+          bffFetch<PipelineResponse[]>("crm/pipelines", { signal }),
+        ]);
+        if (signal?.aborted) return;
+        const nextPipes = pipesRes ?? [];
+        setOpportunities(oppsRes ?? []);
+        setPipelines(nextPipes);
+        setSelectedPipelineId((currentId) => {
+          if (currentId && nextPipes.some((p) => p.id === currentId)) {
+            return currentId;
+          }
+          if (nextPipes.length > 0) {
+            const def = nextPipes.find((p) => p.is_default) ?? nextPipes[0];
+            return def.id;
+          }
+          return "";
+        });
+      } catch (err) {
+        if (signal?.aborted) return;
+        setOpportunities([]);
+        setPipelines([]);
+        setSelectedPipelineId("");
+        setError(
+          err instanceof ApiClientError
+            ? err.message
+            : "Failed to load opportunities."
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      setError(
-        err instanceof ApiClientError
-          ? err.message
-          : "Failed to load opportunities."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [includeArchived, selectedPipelineId]);
+    },
+    [includeArchived]
+  );
 
   React.useEffect(() => {
-    void loadData();
-  }, [loadData, orgSwitchEpoch]);
+    const controller = new AbortController();
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = controller;
+    setOpportunities([]);
+    setPipelines([]);
+    setSelectedPipelineId("");
+    void loadData(controller.signal);
+    return () => controller.abort();
+  }, [loadData, orgSwitchEpoch, user.active_organization_id]);
 
   const activePipeline =
     pipelines.find((p) => p.id === selectedPipelineId) ?? pipelines[0] ?? null;
@@ -103,7 +131,9 @@ export default function OpportunitiesPage() {
     setCreating(true);
     setError(null);
     try {
-      await bffFetch("crm/opportunities", {
+      await bffFetch<OpportunityResponse, OpportunityCreateRequest>(
+        "crm/opportunities",
+        {
         method: "POST",
         body: {
           title: title.trim(),
@@ -119,7 +149,7 @@ export default function OpportunitiesPage() {
       setAmount("");
       setExpectedCloseDate("");
       setAccountId("");
-      await loadData();
+      await loadData(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
         err instanceof ApiClientError ? err.message : "Failed to create opportunity."
@@ -141,7 +171,9 @@ export default function OpportunitiesPage() {
     setTransitioning(true);
     setTransitionError(null);
     try {
-      await bffFetch(`crm/opportunities/${stageDialogOpp.id}/stage`, {
+      await bffFetch<OpportunityResponse, OpportunityStageTransitionRequest>(
+        `crm/opportunities/${stageDialogOpp.id}/stage`,
+        {
         method: "POST",
         body: {
           to_stage_id: targetStageId,
@@ -152,7 +184,7 @@ export default function OpportunitiesPage() {
       });
       setStageDialogOpp(null);
       setLostReason("");
-      await loadData();
+      await loadData(actionAbortRef.current?.signal);
     } catch (err) {
       setTransitionError(
         err instanceof ApiClientError
@@ -249,7 +281,7 @@ export default function OpportunitiesPage() {
                     </Badge>
                   </div>
                   {stage.required_fields.length > 0 ? (
-                    <CardDescription className="text-[11px]">
+                    <CardDescription className="text-xs">
                       Required: {stage.required_fields.join(", ")}
                     </CardDescription>
                   ) : null}
@@ -280,7 +312,7 @@ export default function OpportunitiesPage() {
                           {formatCurrency(opp.amount, opp.currency ?? "INR")}
                         </p>
                         {opp.expected_close_date ? (
-                          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
                             Target close: {formatDate(opp.expected_close_date)}
                           </p>
                         ) : null}
@@ -294,7 +326,7 @@ export default function OpportunitiesPage() {
                                 setLostReason(opp.lost_reason ?? "");
                                 setTransitionError(null);
                               }}
-                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--claim-stated-text)] hover:underline cursor-pointer"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--claim-stated-text)] hover:underline cursor-pointer"
                             >
                               Move stage
                               <ArrowRight className="h-3 w-3" />
@@ -304,7 +336,7 @@ export default function OpportunitiesPage() {
                           )}
                           <Link
                             href={`/crm/opportunities/${opp.id}`}
-                            className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            className="inline-flex items-center gap-0.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                           >
                             Open
                             <ChevronRight className="h-3 w-3" />

@@ -48,16 +48,18 @@ async function parseErrorResponse(res: Response): Promise<ApiClientError> {
   });
 }
 
-export async function bffFetch<T>(
+export type BinaryBody = ArrayBuffer | Uint8Array | Blob;
+
+export async function bffFetch<TResponse, TBody = never>(
   path: string,
   options: {
     method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-    body?: unknown;
+    body?: [TBody] extends [never] ? BinaryBody : TBody | BinaryBody;
     headers?: Record<string, string>;
     signal?: AbortSignal;
     isAuthRoute?: boolean;
   } = {}
-): Promise<T> {
+): Promise<TResponse> {
   const {
     method = "GET",
     body,
@@ -93,10 +95,10 @@ export async function bffFetch<T>(
   }
 
   if (res.status === 204) {
-    return undefined as T;
+    return undefined as TResponse;
   }
 
   const text = await res.text();
-  if (!text) return undefined as T;
-  return JSON.parse(text) as T;
+  if (!text) return undefined as TResponse;
+  return JSON.parse(text) as TResponse;
 }

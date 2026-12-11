@@ -7,6 +7,7 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  LabelList,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -44,6 +45,14 @@ import type {
   MemberAnalyticsResponse,
 } from "@/types/api";
 
+const CHART_TOOLTIP_STYLE: React.CSSProperties = {
+  backgroundColor: "var(--bg-surface)",
+  borderColor: "var(--border-strong)",
+  borderRadius: "12px",
+  color: "var(--text-primary)",
+  fontSize: "12px",
+};
+
 const SERIES_COLORS = [
   "var(--chart-series-1)",
   "var(--chart-series-2)",
@@ -51,6 +60,40 @@ const SERIES_COLORS = [
   "var(--chart-series-4)",
   "var(--chart-series-5)",
 ];
+
+const SERIES_PATTERN_LABELS = [
+  "Solid fill",
+  "Diagonal hatch",
+  "Dot matrix",
+  "Horizontal stripe",
+  "Cross-hatch",
+] as const;
+
+function ChartPatternDefs({ prefix }: { prefix: string }) {
+  return (
+    <defs>
+      <pattern id={`${prefix}-pat-0`} width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="8" height="8" fill={SERIES_COLORS[0]} />
+      </pattern>
+      <pattern id={`${prefix}-pat-1`} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="8" height="8" fill={SERIES_COLORS[1]} />
+        <line x1="0" y1="0" x2="0" y2="8" stroke="var(--bg-surface)" strokeWidth="2.5" strokeOpacity="0.45" />
+      </pattern>
+      <pattern id={`${prefix}-pat-2`} width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="8" height="8" fill={SERIES_COLORS[2]} />
+        <circle cx="4" cy="4" r="1.5" fill="var(--bg-surface)" fillOpacity="0.6" />
+      </pattern>
+      <pattern id={`${prefix}-pat-3`} width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="8" height="8" fill={SERIES_COLORS[3]} />
+        <line x1="0" y1="4" x2="8" y2="4" stroke="var(--bg-surface)" strokeWidth="2" strokeOpacity="0.5" />
+      </pattern>
+      <pattern id={`${prefix}-pat-4`} width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="8" height="8" fill={SERIES_COLORS[4]} />
+        <path d="M 0 0 L 8 8 M 8 0 L 0 8" stroke="var(--bg-surface)" strokeWidth="1.25" strokeOpacity="0.45" />
+      </pattern>
+    </defs>
+  );
+}
 
 function defaultDateRange() {
   const end = new Date();
@@ -82,58 +125,80 @@ export function AnalyticsWorkspaceView({
   >(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const [hiddenRecCategories, setHiddenRecCategories] = React.useState<string[]>([]);
+  const [hiddenTaskCategories, setHiddenTaskCategories] = React.useState<string[]>([]);
+  const actionAbortRef = React.useRef<AbortController | null>(null);
 
   const canQueryMembers = ["team", "hierarchy", "organization"].includes(
     user.active_scope ?? ""
   );
 
-  const loadAnalytics = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    setMemberRestrictionNote(null);
+  const loadAnalytics = React.useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      setMemberRestrictionNote(null);
 
-    const qs = new URLSearchParams();
-    if (startDate) qs.set("start_date", startDate);
-    if (endDate) qs.set("end_date", endDate);
+      const qs = new URLSearchParams();
+      if (startDate) qs.set("start_date", startDate);
+      if (endDate) qs.set("end_date", endDate);
 
-    try {
-      const dash = await bffFetch<DashboardAnalyticsResponse>(
-        `analytics/dashboard?${qs}`
-      );
-      setDashboard(dash);
-
-      if (canQueryMembers) {
-        try {
-          const mem = await bffFetch<MemberAnalyticsResponse>(
-            `analytics/members?${qs}&limit=50&offset=0`
-          );
-          setMembers(mem);
-        } catch (mErr) {
-          if (mErr instanceof ApiClientError && mErr.status === 403) {
-            setMemberRestrictionNote(mErr.message);
-          }
-          setMembers(null);
-        }
-      } else {
-        setMembers(null);
-        setMemberRestrictionNote(
-          "Team member activity rollup requires team, hierarchy, or organization scope."
+      try {
+        const dash = await bffFetch<DashboardAnalyticsResponse>(
+          `analytics/dashboard?${qs}`,
+          { signal }
         );
+        if (signal?.aborted) return;
+        setDashboard(dash);
+
+        if (canQueryMembers) {
+          try {
+            const mem = await bffFetch<MemberAnalyticsResponse>(
+              `analytics/members?${qs}&limit=50&offset=0`,
+              { signal }
+            );
+            if (signal?.aborted) return;
+            setMembers(mem);
+          } catch (mErr) {
+            if (signal?.aborted) return;
+            if (mErr instanceof ApiClientError && mErr.status === 403) {
+              setMemberRestrictionNote(mErr.message);
+            }
+            setMembers(null);
+          }
+        } else {
+          setMembers(null);
+          setMemberRestrictionNote(
+            "Team member activity rollup requires team, hierarchy, or organization scope."
+          );
+        }
+      } catch (err) {
+        if (signal?.aborted) return;
+        setDashboard(null);
+        setMembers(null);
+        setError(
+          err instanceof ApiClientError
+            ? err.message
+            : "Unable to load analytics metrics."
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      setError(
-        err instanceof ApiClientError
-          ? err.message
-          : "Unable to load analytics metrics."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [canQueryMembers, endDate, startDate]);
+    },
+    [canQueryMembers, endDate, startDate]
+  );
 
   React.useEffect(() => {
-    void loadAnalytics();
-  }, [loadAnalytics, orgSwitchEpoch]);
+    const controller = new AbortController();
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = controller;
+    setDashboard(null);
+    setMembers(null);
+    void loadAnalytics(controller.signal);
+    return () => controller.abort();
+  }, [loadAnalytics, orgSwitchEpoch, user.active_organization_id]);
 
   const recordingStateSeries = React.useMemo(() => {
     if (!dashboard) return [];
@@ -154,6 +219,31 @@ export function AnalyticsWorkspaceView({
       { label: "Overdue", count: dashboard.tasks.overdue },
     ];
   }, [dashboard]);
+
+  const visibleRecordingSeries = React.useMemo(
+    () =>
+      recordingStateSeries
+        .map((entry, idx) => ({ ...entry, seriesIdx: idx % SERIES_COLORS.length }))
+        .filter((entry) => !hiddenRecCategories.includes(entry.label)),
+    [hiddenRecCategories, recordingStateSeries]
+  );
+
+  const visibleTaskSeries = React.useMemo(
+    () =>
+      taskStatusSeries
+        .map((entry, idx) => ({ ...entry, seriesIdx: idx % SERIES_COLORS.length }))
+        .filter((entry) => !hiddenTaskCategories.includes(entry.label)),
+    [hiddenTaskCategories, taskStatusSeries]
+  );
+
+  function toggleCategory(
+    label: string,
+    setter: React.Dispatch<React.SetStateAction<string[]>>
+  ) {
+    setter((prev) =>
+      prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label]
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -177,7 +267,7 @@ export function AnalyticsWorkspaceView({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void loadAnalytics();
+            void loadAnalytics(actionAbortRef.current?.signal);
           }}
           className="flex flex-wrap items-end gap-2.5"
         >
@@ -353,18 +443,30 @@ export function AnalyticsWorkspaceView({
                     No recordings uploaded in this period (coverage unavailable).
                   </p>
                 ) : (
-                  <div className="h-64 w-full">
+                  <div
+                    role="img"
+                    aria-label="Bar chart showing recording count by backend processing lifecycle state"
+                    className="h-64 w-full"
+                  >
                     <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={recordingStateSeries}>
+                      <BarChart data={visibleRecordingSeries} margin={{ top: 18, right: 8, left: 0, bottom: 4 }}>
+                        <ChartPatternDefs prefix="rec" />
                         <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
-                        <XAxis dataKey="label" tick={{ fontSize: 11, fill: "var(--text-muted)" }} />
-                        <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "var(--text-muted)" }} />
-                        <Tooltip />
-                        <Bar dataKey="count" radius={[6, 6, 0, 0]}>
-                          {recordingStateSeries.map((entry, idx) => (
+                        <XAxis dataKey="label" tick={{ fontSize: 12, fill: "var(--text-secondary)" }} />
+                        <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: "var(--text-secondary)" }} />
+                        <Tooltip
+                          contentStyle={CHART_TOOLTIP_STYLE}
+                          itemStyle={{ color: "var(--text-primary)" }}
+                          labelStyle={{ color: "var(--text-secondary)" }}
+                        />
+                        <Bar dataKey="count" name="Recordings" radius={[6, 6, 0, 0]}>
+                          <LabelList dataKey="count" position="top" fill="var(--text-primary)" fontSize={12} />
+                          {visibleRecordingSeries.map((entry) => (
                             <Cell
                               key={entry.label}
-                              fill={SERIES_COLORS[idx % SERIES_COLORS.length]}
+                              fill={`url(#rec-pat-${entry.seriesIdx})`}
+                              stroke={SERIES_COLORS[entry.seriesIdx]}
+                              strokeWidth={1.5}
                             />
                           ))}
                         </Bar>
@@ -372,6 +474,41 @@ export function AnalyticsWorkspaceView({
                     </ResponsiveContainer>
                   </div>
                 )}
+                {recordingStateSeries.length > 0 ? (
+                  <ul className="mt-3 flex flex-wrap gap-2 text-xs text-[var(--text-secondary)]">
+                    {recordingStateSeries.map((entry, idx) => {
+                      const seriesIdx = idx % SERIES_COLORS.length;
+                      const isVisible = !hiddenRecCategories.includes(entry.label);
+                      return (
+                        <li key={entry.label}>
+                          <button
+                            type="button"
+                            aria-pressed={isVisible}
+                            onClick={() => toggleCategory(entry.label, setHiddenRecCategories)}
+                            className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2 py-1 text-xs transition-opacity cursor-pointer hover:border-[var(--border-strong)]"
+                            style={{ opacity: isVisible ? 1 : 0.45 }}
+                            title={`${SERIES_PATTERN_LABELS[seriesIdx]} — click to ${isVisible ? "hide" : "show"}`}
+                          >
+                            <svg width="12" height="12" aria-hidden="true" className="shrink-0 rounded-xs">
+                              <ChartPatternDefs prefix={`rec-leg-${seriesIdx}`} />
+                              <rect
+                                width="12"
+                                height="12"
+                                rx="2"
+                                fill={`url(#rec-leg-${seriesIdx}-pat-${seriesIdx})`}
+                                stroke={SERIES_COLORS[seriesIdx]}
+                                strokeWidth="1"
+                              />
+                            </svg>
+                            <span>
+                              {entry.label}: <strong className="tabular-nums text-[var(--text-primary)]">{entry.count}</strong>
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
               </CardContent>
             </Card>
 
@@ -386,24 +523,69 @@ export function AnalyticsWorkspaceView({
                 <DataStateBadge state={dashboard.tasks.total === 0 ? "zero" : "measured"} />
               </CardHeader>
               <CardContent>
-                <div className="h-64 w-full">
+                <div
+                  role="img"
+                  aria-label="Bar chart showing follow-up task distribution across pending, in progress, completed, and overdue"
+                  className="h-64 w-full"
+                >
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={taskStatusSeries}>
+                    <BarChart data={visibleTaskSeries} margin={{ top: 18, right: 8, left: 0, bottom: 4 }}>
+                      <ChartPatternDefs prefix="task" />
                       <CartesianGrid strokeDasharray="3 3" stroke="var(--border-subtle)" />
-                      <XAxis dataKey="label" tick={{ fontSize: 11, fill: "var(--text-muted)" }} />
-                      <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "var(--text-muted)" }} />
-                      <Tooltip />
-                      <Bar dataKey="count" radius={[6, 6, 0, 0]}>
-                        {taskStatusSeries.map((entry, idx) => (
+                      <XAxis dataKey="label" tick={{ fontSize: 12, fill: "var(--text-secondary)" }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: "var(--text-secondary)" }} />
+                      <Tooltip
+                        contentStyle={CHART_TOOLTIP_STYLE}
+                        itemStyle={{ color: "var(--text-primary)" }}
+                        labelStyle={{ color: "var(--text-secondary)" }}
+                      />
+                      <Bar dataKey="count" name="Tasks" radius={[6, 6, 0, 0]}>
+                        <LabelList dataKey="count" position="top" fill="var(--text-primary)" fontSize={12} />
+                        {visibleTaskSeries.map((entry) => (
                           <Cell
                             key={entry.label}
-                            fill={SERIES_COLORS[idx % SERIES_COLORS.length]}
+                            fill={`url(#task-pat-${entry.seriesIdx})`}
+                            stroke={SERIES_COLORS[entry.seriesIdx]}
+                            strokeWidth={1.5}
                           />
                         ))}
                       </Bar>
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
+                <ul className="mt-3 flex flex-wrap gap-2 text-xs text-[var(--text-secondary)]">
+                  {taskStatusSeries.map((entry, idx) => {
+                    const seriesIdx = idx % SERIES_COLORS.length;
+                    const isVisible = !hiddenTaskCategories.includes(entry.label);
+                    return (
+                      <li key={entry.label}>
+                        <button
+                          type="button"
+                          aria-pressed={isVisible}
+                          onClick={() => toggleCategory(entry.label, setHiddenTaskCategories)}
+                          className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] px-2 py-1 text-xs transition-opacity cursor-pointer hover:border-[var(--border-strong)]"
+                          style={{ opacity: isVisible ? 1 : 0.45 }}
+                          title={`${SERIES_PATTERN_LABELS[seriesIdx]} — click to ${isVisible ? "hide" : "show"}`}
+                        >
+                          <svg width="12" height="12" aria-hidden="true" className="shrink-0 rounded-xs">
+                            <ChartPatternDefs prefix={`task-leg-${seriesIdx}`} />
+                            <rect
+                              width="12"
+                              height="12"
+                              rx="2"
+                              fill={`url(#task-leg-${seriesIdx}-pat-${seriesIdx})`}
+                              stroke={SERIES_COLORS[seriesIdx]}
+                              strokeWidth="1"
+                            />
+                          </svg>
+                          <span>
+                            {entry.label}: <strong className="tabular-nums text-[var(--text-primary)]">{entry.count}</strong>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
               </CardContent>
             </Card>
           </div>

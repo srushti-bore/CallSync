@@ -24,6 +24,15 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { EmptyState, Skeleton } from "@/components/ui/empty-state";
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  buildCompleteReviewPayload,
+  buildCorrectionPayload,
+  REVIEW_STATUS_LABELS,
+  VALID_CORRECTION_CATEGORIES,
+  VALID_REVIEW_STATUSES,
+  type CorrectionTargetCategory,
+  type ValidReviewStatus,
+} from "@/features/intelligence/contracts";
 import { ApiClientError, bffFetch } from "@/lib/api/client";
 import {
   formatDateTime,
@@ -31,12 +40,18 @@ import {
   formatPercent,
 } from "@/lib/formatting";
 import { useSessionContext } from "@/lib/organization-context/provider";
-import { canReviewAi } from "@/lib/permissions";
+import { canAccessCrmWrite, canReviewAi } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import type {
+  AcceptSuggestedTaskRequest,
   CallIntelligenceBundle,
+  CompleteReviewRequest,
+  CorrectionRequest,
+  CorrectionResponse,
   PlaybackUrlResponse,
   RecordingResponse,
+  ReviewRecordResponse,
+  TaskResponse,
 } from "@/types/api";
 
 export function IntelligenceWorkspace({
@@ -46,6 +61,7 @@ export function IntelligenceWorkspace({
 }) {
   const { user, orgSwitchEpoch } = useSessionContext();
   const canReview = canReviewAi(user.permissions);
+  const canAcceptSuggestedTask = canReview && canAccessCrmWrite(user.permissions);
 
   const [bundle, setBundle] = React.useState<CallIntelligenceBundle | null>(null);
   const [recording, setRecording] = React.useState<RecordingResponse | null>(null);
@@ -61,7 +77,8 @@ export function IntelligenceWorkspace({
 
   // Correction modal
   const [corrOpen, setCorrOpen] = React.useState(false);
-  const [corrCategory, setCorrCategory] = React.useState("extracted_fields");
+  const [corrCategory, setCorrCategory] =
+    React.useState<CorrectionTargetCategory>("extracted_field");
   const [corrKey, setCorrKey] = React.useState("");
   const [corrValue, setCorrValue] = React.useState("");
   const [corrReason, setCorrReason] = React.useState("");
@@ -75,45 +92,69 @@ export function IntelligenceWorkspace({
   const [acceptingTask, setAcceptingTask] = React.useState(false);
 
   // Review completion
-  const [reviewStatus, setReviewStatus] = React.useState("approved");
+  const [reviewStatus, setReviewStatus] =
+    React.useState<ValidReviewStatus>("approved");
   const [reviewNotes, setReviewNotes] = React.useState("");
   const [submittingReview, setSubmittingReview] = React.useState(false);
+  const actionAbortRef = React.useRef<AbortController | null>(null);
+  const epochRef = React.useRef(orgSwitchEpoch);
+  epochRef.current = orgSwitchEpoch;
 
-  const loadData = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [intel, rec] = await Promise.all([
-        bffFetch<CallIntelligenceBundle>(
-          `recordings/${recordingId}/intelligence`
-        ),
-        bffFetch<RecordingResponse>(`recordings/${recordingId}`),
-      ]);
-      setBundle(intel);
-      setRecording(rec);
-    } catch (err) {
-      setError(
-        err instanceof ApiClientError
-          ? err.message
-          : "Unable to load AI call intelligence."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [recordingId]);
+  const loadData = React.useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [intel, rec] = await Promise.all([
+          bffFetch<CallIntelligenceBundle>(
+            `recordings/${recordingId}/intelligence`,
+            { signal }
+          ),
+          bffFetch<RecordingResponse>(`recordings/${recordingId}`, { signal }),
+        ]);
+        if (signal?.aborted) return;
+        setBundle(intel);
+        setRecording(rec);
+      } catch (err) {
+        if (signal?.aborted) return;
+        setBundle(null);
+        setRecording(null);
+        setError(
+          err instanceof ApiClientError
+            ? err.message
+            : "Unable to load AI call intelligence."
+        );
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [recordingId]
+  );
 
   React.useEffect(() => {
-    void loadData();
-  }, [loadData, orgSwitchEpoch]);
+    const controller = new AbortController();
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = controller;
+    setBundle(null);
+    setRecording(null);
+    setPlaybackUrl(null);
+    void loadData(controller.signal);
+    return () => controller.abort();
+  }, [loadData, orgSwitchEpoch, user.active_organization_id]);
 
   async function loadAudioUrl() {
     setError(null);
+    const requestEpoch = epochRef.current;
+    const signal = actionAbortRef.current?.signal;
     try {
       const res = await bffFetch<PlaybackUrlResponse>(
-        `recordings/${recordingId}/playback-url`
+        `recordings/${recordingId}/playback-url`,
+        { signal }
       );
+      if (signal?.aborted || requestEpoch !== epochRef.current) return;
       setPlaybackUrl(res.url);
     } catch (err) {
+      if (signal?.aborted || requestEpoch !== epochRef.current) return;
       setError(
         err instanceof ApiClientError
           ? err.message
@@ -137,26 +178,34 @@ export function IntelligenceWorkspace({
     setError(null);
     setNotice(null);
     try {
-      await bffFetch(`recordings/${recordingId}/corrections`, {
-        method: "POST",
-        body: {
-          target_category: corrCategory,
-          field_key: corrKey.trim(),
-          corrected_value: corrValue.trim(),
-          reason: corrReason.trim(),
-          evidence_reference: corrEvidence.trim() || null,
-        },
+      const payload = buildCorrectionPayload({
+        targetCategory: corrCategory,
+        fieldKey: corrKey,
+        correctedValue: corrValue,
+        reason: corrReason,
+        evidenceReference: corrEvidence,
       });
+      await bffFetch<CorrectionResponse, CorrectionRequest>(
+        `recordings/${recordingId}/corrections`,
+        {
+          method: "POST",
+          body: payload,
+        }
+      );
       setCorrOpen(false);
       setCorrKey("");
       setCorrValue("");
       setCorrReason("");
       setCorrEvidence("");
       setNotice("Human correction saved with immutable AI provenance preserved.");
-      await loadData();
+      await loadData(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
-        err instanceof ApiClientError ? err.message : "Failed to save correction."
+        err instanceof ApiClientError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : "Failed to save correction."
       );
     } finally {
       setSubmittingCorr(false);
@@ -170,7 +219,7 @@ export function IntelligenceWorkspace({
     setError(null);
     setNotice(null);
     try {
-      await bffFetch(
+      await bffFetch<TaskResponse, AcceptSuggestedTaskRequest>(
         `recordings/${recordingId}/suggested-tasks/${acceptIdx}/accept`,
         {
           method: "POST",
@@ -184,6 +233,7 @@ export function IntelligenceWorkspace({
       setAcceptTitle("");
       setAcceptDue("");
       setNotice("Suggested follow-up converted into an authorized CRM task.");
+      await loadData(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
         err instanceof ApiClientError
@@ -201,18 +251,26 @@ export function IntelligenceWorkspace({
     setError(null);
     setNotice(null);
     try {
-      await bffFetch(`recordings/${recordingId}/review`, {
-        method: "POST",
-        body: {
-          status: reviewStatus,
-          reviewer_notes: reviewNotes.trim() || null,
-        },
+      const payload = buildCompleteReviewPayload({
+        reviewStatus,
+        reviewerNotes: reviewNotes,
       });
+      await bffFetch<ReviewRecordResponse, CompleteReviewRequest>(
+        `recordings/${recordingId}/review`,
+        {
+          method: "POST",
+          body: payload,
+        }
+      );
       setNotice("Human review decision recorded.");
-      await loadData();
+      await loadData(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
-        err instanceof ApiClientError ? err.message : "Failed to complete review."
+        err instanceof ApiClientError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : "Failed to complete review."
       );
     } finally {
       setSubmittingReview(false);
@@ -380,7 +438,7 @@ export function IntelligenceWorkspace({
                         <button
                           type="button"
                           onClick={() => jumpToTimestamp(seg.start_ms)}
-                          className="tabular-nums font-mono text-[11px] text-[var(--claim-stated-text)] hover:underline cursor-pointer"
+                          className="tabular-nums font-mono text-xs text-[var(--claim-stated-text)] hover:underline cursor-pointer"
                         >
                           {formatDurationMs(seg.start_ms)}
                           {seg.end_ms ? ` – ${formatDurationMs(seg.end_ms)}` : ""}
@@ -430,7 +488,7 @@ export function IntelligenceWorkspace({
                         <div className="flex items-center gap-2">
                           <SignalBadge signal={ai.sentiment_signal} />
                           {ai.sentiment_confidence !== null ? (
-                            <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                            <span className="tabular-nums text-xs text-[var(--text-muted)]">
                               Confidence: {formatPercent(ai.sentiment_confidence)}
                             </span>
                           ) : null}
@@ -502,7 +560,7 @@ export function IntelligenceWorkspace({
                               <div className="flex items-center gap-2">
                                 {claim.confidence !== null &&
                                 claim.confidence !== undefined ? (
-                                  <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                                  <span className="tabular-nums text-xs text-[var(--text-muted)]">
                                     {formatPercent(claim.confidence)}
                                   </span>
                                 ) : null}
@@ -513,7 +571,7 @@ export function IntelligenceWorkspace({
                                     onClick={() =>
                                       jumpToTimestamp(claim.transcript_start_ms)
                                     }
-                                    className="font-mono text-[11px] text-[var(--claim-stated-text)] hover:underline cursor-pointer"
+                                    className="font-mono text-xs text-[var(--claim-stated-text)] hover:underline cursor-pointer"
                                   >
                                     @ {formatDurationMs(claim.transcript_start_ms)}
                                   </button>
@@ -524,7 +582,7 @@ export function IntelligenceWorkspace({
                               {claim.claim_text}
                             </p>
                             {claim.transcript_excerpt ? (
-                              <blockquote className="mt-1.5 border-l-2 border-[var(--brand-primary)] pl-2.5 text-[11px] italic text-[var(--text-muted)]">
+                              <blockquote className="mt-1.5 border-l-2 border-[var(--brand-primary)] pl-2.5 text-xs italic text-[var(--text-muted)]">
                                 &ldquo;{claim.transcript_excerpt}&rdquo;
                               </blockquote>
                             ) : null}
@@ -581,7 +639,7 @@ export function IntelligenceWorkspace({
                       No industry-specific evaluation entries recorded.
                     </p>
                   ) : (
-                    <pre className="overflow-x-auto rounded-[var(--radius-md)] bg-[var(--bg-surface-muted)] p-3 font-mono text-[11px] text-[var(--text-secondary)]">
+                    <pre className="overflow-x-auto rounded-[var(--radius-md)] bg-[var(--bg-surface-muted)] p-3 font-mono text-xs text-[var(--text-secondary)]">
                       {JSON.stringify(ai.industry_evaluation, null, 2)}
                     </pre>
                   )}
@@ -610,7 +668,7 @@ export function IntelligenceWorkspace({
                           <Badge variant="brand">
                             {c.target_category}: {c.field_key}
                           </Badge>
-                          <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                          <span className="tabular-nums text-xs text-[var(--text-muted)]">
                             {formatDateTime(c.created_at)}
                           </span>
                         </div>
@@ -662,7 +720,7 @@ export function IntelligenceWorkspace({
                               {label}
                             </p>
                           </div>
-                          {canReview ? (
+                          {canAcceptSuggestedTask ? (
                             <Button
                               variant="soft"
                               size="sm"
@@ -704,12 +762,16 @@ export function IntelligenceWorkspace({
                         <NativeSelect
                           id="rev-status"
                           value={reviewStatus}
-                          onChange={(e) => setReviewStatus(e.target.value)}
+                          onChange={(e) =>
+                            setReviewStatus(e.target.value as ValidReviewStatus)
+                          }
                           className="mt-1"
                         >
-                          <option value="approved">approved</option>
-                          <option value="corrected">corrected</option>
-                          <option value="needs_follow_up">needs_follow_up</option>
+                          {VALID_REVIEW_STATUSES.map((statusOption) => (
+                            <option key={statusOption} value={statusOption}>
+                              {REVIEW_STATUS_LABELS[statusOption]}
+                            </option>
+                          ))}
                         </NativeSelect>
                       </div>
                       <div>
@@ -746,20 +808,25 @@ export function IntelligenceWorkspace({
               <NativeSelect
                 id="corr-cat"
                 value={corrCategory}
-                onChange={(e) => setCorrCategory(e.target.value)}
+                onChange={(e) =>
+                  setCorrCategory(e.target.value as CorrectionTargetCategory)
+                }
                 className="mt-1"
               >
-                <option value="extracted_fields">extracted_fields</option>
-                <option value="summary">summary</option>
-                <option value="sentiment_signal">sentiment_signal</option>
-                <option value="customer_intent">customer_intent</option>
+                {VALID_CORRECTION_CATEGORIES.map((category) => (
+                  <option key={category} value={category}>
+                    {category}
+                  </option>
+                ))}
               </NativeSelect>
             </div>
             <div>
-              <Label htmlFor="corr-key">Field Key *</Label>
+              <Label htmlFor="corr-key">
+                Field Key {corrCategory === "extracted_field" ? "*" : "(optional)"}
+              </Label>
               <Input
                 id="corr-key"
-                required
+                required={corrCategory === "extracted_field"}
                 value={corrKey}
                 onChange={(e) => setCorrKey(e.target.value)}
                 placeholder="budget_inr"

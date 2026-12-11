@@ -17,32 +17,43 @@ import { useSessionContext } from "@/lib/organization-context/provider";
 import type { ActivityResponse } from "@/types/api";
 
 export default function ActivitiesPage() {
-  const { orgSwitchEpoch } = useSessionContext();
+  const { user, orgSwitchEpoch } = useSessionContext();
   const [activities, setActivities] = React.useState<ActivityResponse[]>([]);
   const [entityTypeFilter, setEntityTypeFilter] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const query = new URLSearchParams({ limit: "50", offset: "0" });
-      if (entityTypeFilter) query.set("entity_type", entityTypeFilter);
-      const data = await bffFetch<ActivityResponse[]>(`crm/activities?${query}`);
-      setActivities(data ?? []);
-    } catch (err) {
-      setError(
-        err instanceof ApiClientError ? err.message : "Failed to load activities."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [entityTypeFilter]);
+  const load = React.useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const query = new URLSearchParams({ limit: "50", offset: "0" });
+        if (entityTypeFilter) query.set("entity_type", entityTypeFilter);
+        const data = await bffFetch<ActivityResponse[]>(`crm/activities?${query}`, {
+          signal,
+        });
+        if (signal?.aborted) return;
+        setActivities(data ?? []);
+      } catch (err) {
+        if (signal?.aborted) return;
+        setActivities([]);
+        setError(
+          err instanceof ApiClientError ? err.message : "Failed to load activities."
+        );
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [entityTypeFilter]
+  );
 
   React.useEffect(() => {
-    void load();
-  }, [load, orgSwitchEpoch]);
+    const controller = new AbortController();
+    setActivities([]);
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, orgSwitchEpoch, user.active_organization_id]);
 
   return (
     <div className="space-y-5">
@@ -102,7 +113,7 @@ export default function ActivitiesPage() {
                 </TableCell>
                 <TableCell className="text-xs">
                   <Badge variant="brand">{a.entity_type}</Badge>{" "}
-                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  <span className="font-mono text-xs text-[var(--text-muted)]">
                     {a.entity_id.slice(0, 8)}
                   </span>
                 </TableCell>

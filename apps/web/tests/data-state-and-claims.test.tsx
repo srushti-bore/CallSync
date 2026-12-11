@@ -22,20 +22,20 @@ describe("Design Tokens v0.3 semantic badges", () => {
     expect(screen.getByText("Unavailable")).toBeInTheDocument();
   });
 
-  it("renders all five AI claim evidence classifications", () => {
+  it("renders all AI claim evidence classifications with v0.3 terminology and borders", () => {
     render(
       <div>
-        <ClaimBadge kind="stated" />
+        <ClaimBadge kind="explicit_fact" />
         <ClaimBadge kind="extracted" />
-        <ClaimBadge kind="inferred" />
+        <ClaimBadge kind="inference" />
         <ClaimBadge kind="recommendation" />
-        <ClaimBadge kind="unknown" />
+        <ClaimBadge kind="insufficient_evidence" />
       </div>
     );
 
-    expect(screen.getByText("Stated")).toBeInTheDocument();
+    expect(screen.getByText("Explicit Fact")).toBeInTheDocument();
     expect(screen.getByText("Extracted Fact")).toBeInTheDocument();
-    expect(screen.getByText("Inferred")).toBeInTheDocument();
+    expect(screen.getByText("Inference")).toBeInTheDocument();
     expect(screen.getByText("Recommendation")).toBeInTheDocument();
     expect(screen.getByText("Insufficient Evidence")).toBeInTheDocument();
   });

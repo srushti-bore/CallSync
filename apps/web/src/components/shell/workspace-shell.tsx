@@ -30,13 +30,21 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { EmptyState, Skeleton } from "@/components/ui/empty-state";
 import { Input, Label, NativeSelect } from "@/components/ui/input";
 import { useTheme } from "@/components/theme-provider";
 import { ApiClientError, bffFetch } from "@/lib/api/client";
 import { useSessionContext } from "@/lib/organization-context/provider";
 import { hasPermission } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
-import type { CrmSearchResults } from "@/types/api";
+import type { ChangePasswordRequest, CrmSearchResults } from "@/types/api";
+
+export const SUPPORTED_SSE_EVENTS = [
+  "connected",
+  "recording.job_queued",
+  "recording.job_completed",
+  "recording.job_failed",
+] as const;
 
 interface LiveSseEventItem {
   id: string;
@@ -93,8 +101,16 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
-  const { user, isSwitchingOrg, switchOrganization, signOut, orgSwitchEpoch } =
-    useSessionContext();
+  const {
+    user,
+    requestedOrganizationId,
+    isSwitchingOrg,
+    switchError,
+    clearSwitchError,
+    switchOrganization,
+    signOut,
+    orgSwitchEpoch,
+  } = useSessionContext();
 
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
 
@@ -121,11 +137,30 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     setMobileNavOpen(false);
   }, [pathname]);
 
+  const epochRef = React.useRef(orgSwitchEpoch);
+  epochRef.current = orgSwitchEpoch;
+  const searchAbortRef = React.useRef<AbortController | null>(null);
+
   React.useEffect(() => {
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
     setSearchResults(null);
     setSearchQuery("");
+    setSearchError(null);
+    setSearchOpen(false);
+    setSearching(false);
     setSseEvents([]);
-  }, [orgSwitchEpoch]);
+  }, [orgSwitchEpoch, user.active_organization_id]);
+
+  React.useEffect(() => {
+    if (isSwitchingOrg) {
+      searchAbortRef.current?.abort();
+      searchAbortRef.current = null;
+      setSearchResults(null);
+      setSearchOpen(false);
+      setSearching(false);
+    }
+  }, [isSwitchingOrg]);
 
   // Connect live SSE processing stream for current active organization
   React.useEffect(() => {
@@ -135,16 +170,34 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     }
     setSseState("connecting");
     const source = new EventSource("/api/events/stream");
-    source.onopen = () => setSseState("live");
-    source.onmessage = (evt) => {
-      let summary = evt.data;
-      let eventType = "status_update";
+
+    const appendEvent = (eventType: string, rawData: string) => {
+      let summary = rawData;
       try {
-        const parsed = JSON.parse(evt.data) as Record<string, unknown>;
-        eventType = String(parsed.event_type ?? parsed.type ?? "status_update");
-        summary = String(
-          parsed.message ?? parsed.lifecycle_state ?? parsed.status ?? JSON.stringify(parsed)
-        );
+        const parsed = JSON.parse(rawData) as Record<string, unknown>;
+        const recId =
+          typeof parsed.recording_id === "string"
+            ? parsed.recording_id.slice(0, 8)
+            : null;
+        const jobId =
+          typeof parsed.job_run_id === "string"
+            ? parsed.job_run_id.slice(0, 8)
+            : null;
+        const status =
+          typeof parsed.status === "string" ? parsed.status : null;
+        const errCode =
+          typeof parsed.error_code === "string" ? parsed.error_code : null;
+        const parts = [
+          recId ? `rec ${recId}` : null,
+          jobId ? `job ${jobId}` : null,
+          status,
+          errCode,
+        ].filter(Boolean);
+        if (parts.length > 0) {
+          summary = parts.join(" • ");
+        } else if (typeof parsed.message === "string") {
+          summary = parsed.message;
+        }
       } catch {
         // Keep raw payload string
       }
@@ -158,10 +211,38 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         ...prev.slice(0, 14),
       ]);
     };
+
+    source.onopen = () => setSseState("live");
+    source.onmessage = (evt) => appendEvent("status_update", evt.data);
+
+    const handleConnected = () => {
+      setSseState("live");
+    };
+    const namedListeners = new Map<string, (evt: Event) => void>();
+
+    if (typeof source.addEventListener === "function") {
+      source.addEventListener("connected", handleConnected);
+      for (const evtName of SUPPORTED_SSE_EVENTS) {
+        if (evtName === "connected") continue;
+        const listener = (evt: Event) => {
+          const msgEvt = evt as MessageEvent<string>;
+          appendEvent(evtName, msgEvt.data ?? "");
+        };
+        namedListeners.set(evtName, listener);
+        source.addEventListener(evtName, listener);
+      }
+    }
+
     source.onerror = () => {
       setSseState("offline");
     };
     return () => {
+      if (typeof source.removeEventListener === "function") {
+        source.removeEventListener("connected", handleConnected);
+        for (const [evtName, listener] of namedListeners.entries()) {
+          source.removeEventListener(evtName, listener);
+        }
+      }
       source.close();
     };
   }, [user.active_organization_id, orgSwitchEpoch]);
@@ -170,20 +251,31 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     e.preventDefault();
     const trimmed = searchQuery.trim();
     if (!trimmed) return;
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+    const requestEpoch = epochRef.current;
+
     setSearchOpen(true);
     setSearching(true);
     setSearchError(null);
     try {
       const data = await bffFetch<CrmSearchResults>(
-        `crm/search?q=${encodeURIComponent(trimmed)}&limit=10`
+        `crm/search?q=${encodeURIComponent(trimmed)}&limit=10`,
+        { signal: controller.signal }
       );
+      if (controller.signal.aborted || requestEpoch !== epochRef.current) return;
       setSearchResults(data);
     } catch (err) {
+      if (controller.signal.aborted || requestEpoch !== epochRef.current) return;
+      setSearchResults(null);
       setSearchError(
         err instanceof ApiClientError ? err.message : "Unable to search CRM records."
       );
     } finally {
-      setSearching(false);
+      if (!controller.signal.aborted && requestEpoch === epochRef.current) {
+        setSearching(false);
+      }
     }
   }
 
@@ -192,14 +284,17 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
     setPwdSaving(true);
     setPwdFeedback(null);
     try {
-      await bffFetch("change-password", {
+      await bffFetch<{ message?: string }, ChangePasswordRequest>("change-password", {
         method: "POST",
         body: { current_password: currentPassword, new_password: newPassword },
         isAuthRoute: true,
       });
-      setPwdFeedback("Password updated successfully.");
+      setPwdFeedback("Password updated. Redirecting to sign in…");
       setCurrentPassword("");
       setNewPassword("");
+      setPwdDialogOpen(false);
+      router.replace("/sign-in");
+      router.refresh();
     } catch (err) {
       setPwdFeedback(
         err instanceof ApiClientError ? err.message : "Failed to update password."
@@ -218,7 +313,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         if (visibleItems.length === 0) return null;
         return (
           <div key={group.title}>
-            <p className="px-2.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            <p className="px-2.5 pb-1.5 text-xs font-semibold text-[var(--text-muted)]">
               {group.title}
             </p>
             <ul className="space-y-1">
@@ -267,7 +362,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
               <p className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
                 CallSync
               </p>
-              <p className="text-[11px] text-[var(--text-muted)]">
+              <p className="text-xs text-[var(--text-muted)]">
                 CRM &amp; Call Intelligence
               </p>
             </div>
@@ -277,7 +372,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         <div className="border-t border-[var(--border-subtle)] p-3 text-xs">
           <div className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] p-2.5 border border-[var(--border-subtle)]">
             <p className="truncate font-medium text-[var(--text-primary)]">{user.full_name}</p>
-            <p className="truncate text-[11px] text-[var(--text-muted)]">{user.email}</p>
+            <p className="truncate text-xs text-[var(--text-muted)]">{user.email}</p>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {user.active_role ? <Badge variant="brand">{user.active_role}</Badge> : null}
               {user.active_scope ? <Badge variant="neutral">Scope: {user.active_scope}</Badge> : null}
@@ -305,6 +400,29 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 <X className="h-4 w-4" />
               </Button>
             </div>
+            {user.memberships.length > 0 ? (
+              <div className="border-b border-[var(--border-subtle)] p-3">
+                <Label htmlFor="mobile-org-switcher" className="block mb-1">
+                  Active Organization
+                </Label>
+                <NativeSelect
+                  id="mobile-org-switcher"
+                  value={requestedOrganizationId ?? user.active_organization_id ?? ""}
+                  aria-busy={isSwitchingOrg}
+                  onChange={(e) => {
+                    setMobileNavOpen(false);
+                    void switchOrganization(e.target.value);
+                  }}
+                  className="h-9 w-full text-xs font-medium"
+                >
+                  {user.memberships.map((m) => (
+                    <option key={m.organization_id} value={m.organization_id}>
+                      {m.organization_name} ({m.role_name})
+                    </option>
+                  ))}
+                </NativeSelect>
+              </div>
+            ) : null}
             {renderNav()}
           </aside>
         </div>
@@ -349,8 +467,8 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 </label>
                 <NativeSelect
                   id="org-switcher"
-                  value={user.active_organization_id ?? ""}
-                  disabled={isSwitchingOrg}
+                  value={requestedOrganizationId ?? user.active_organization_id ?? ""}
+                  aria-busy={isSwitchingOrg}
                   onChange={(e) => void switchOrganization(e.target.value)}
                   className="h-9 max-w-[200px] text-xs font-medium"
                 >
@@ -391,7 +509,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                       <p className="text-xs font-semibold text-[var(--text-primary)]">
                         Live Processing Stream
                       </p>
-                      <p className="text-[11px] text-[var(--text-muted)]">
+                      <p className="text-xs text-[var(--text-muted)]">
                         Session SSE feed ({sseState}). Persisted notification inbox is deferred.
                       </p>
                     </div>
@@ -419,11 +537,11 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
                             <span className="font-medium text-[var(--text-primary)]">
                               {ev.eventType}
                             </span>
-                            <span className="tabular-nums text-[10px] text-[var(--text-muted)]">
+                            <span className="tabular-nums text-xs text-[var(--text-muted)]">
                               {ev.receivedAt}
                             </span>
                           </div>
-                          <p className="mt-0.5 break-words text-[11px] text-[var(--text-secondary)]">
+                          <p className="mt-0.5 break-words text-xs text-[var(--text-secondary)]">
                             {ev.payloadSummary}
                           </p>
                         </div>
@@ -464,7 +582,45 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
+        <main className="flex-1 p-4 sm:p-6 lg:p-8">
+          {switchError ? (
+            <div
+              role="alert"
+              className="mb-4 flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--status-negative-border)] bg-[var(--status-negative-bg)] px-4 py-3 text-xs text-[var(--status-negative-text)]"
+            >
+              <span>{switchError}</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={clearSwitchError}
+                aria-label="Dismiss organization switch error"
+              >
+                Dismiss
+              </Button>
+            </div>
+          ) : null}
+
+          {isSwitchingOrg ? (
+            <div role="status" className="space-y-4">
+              <p className="text-xs font-medium text-[var(--text-secondary)]">
+                Switching organization context and invalidating prior tenant cache…
+              </p>
+              <Skeleton className="h-28 w-full" />
+              <Skeleton className="h-64 w-full" />
+            </div>
+          ) : !user.active_organization_id ? (
+            <EmptyState
+              title="No active organization selected"
+              description="Select a workspace from the organization switcher or accept an invitation."
+            />
+          ) : (
+            <React.Fragment
+              key={`${user.active_organization_id}-${orgSwitchEpoch}`}
+            >
+              {children}
+            </React.Fragment>
+          )}
+        </main>
       </div>
 
       {/* CRM Search Results Dialog */}

@@ -16,7 +16,11 @@ import { ApiClientError, bffFetch } from "@/lib/api/client";
 import { formatDateTime } from "@/lib/formatting";
 import { useSessionContext } from "@/lib/organization-context/provider";
 import { canAccessCrmWrite } from "@/lib/permissions";
-import type { ActivityResponse, TimelineEntry } from "@/types/api";
+import type {
+  ActivityCreateRequest,
+  ActivityResponse,
+  TimelineEntry,
+} from "@/types/api";
 
 export function CrmTimelineAndActivityPanel({
   entityType,
@@ -36,27 +40,40 @@ export function CrmTimelineAndActivityPanel({
   const [subject, setSubject] = React.useState("");
   const [body, setBody] = React.useState("");
   const [saving, setSaving] = React.useState(false);
+  const actionAbortRef = React.useRef<AbortController | null>(null);
 
-  const loadTimeline = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const items = await bffFetch<TimelineEntry[]>(
-        `crm/timeline/${entityType}/${entityId}`
-      );
-      setTimeline(items ?? []);
-    } catch (err) {
-      setError(
-        err instanceof ApiClientError ? err.message : "Failed to load timeline."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [entityId, entityType]);
+  const loadTimeline = React.useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const items = await bffFetch<TimelineEntry[]>(
+          `crm/timeline/${entityType}/${entityId}`,
+          { signal }
+        );
+        if (signal?.aborted) return;
+        setTimeline(items ?? []);
+      } catch (err) {
+        if (signal?.aborted) return;
+        setTimeline([]);
+        setError(
+          err instanceof ApiClientError ? err.message : "Failed to load timeline."
+        );
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [entityId, entityType]
+  );
 
   React.useEffect(() => {
-    void loadTimeline();
-  }, [loadTimeline, orgSwitchEpoch]);
+    const controller = new AbortController();
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = controller;
+    setTimeline([]);
+    void loadTimeline(controller.signal);
+    return () => controller.abort();
+  }, [loadTimeline, orgSwitchEpoch, user.active_organization_id]);
 
   async function handleLogActivity(e: React.FormEvent) {
     e.preventDefault();
@@ -64,7 +81,7 @@ export function CrmTimelineAndActivityPanel({
     setSaving(true);
     setError(null);
     try {
-      await bffFetch<ActivityResponse>("crm/activities", {
+      await bffFetch<ActivityResponse, ActivityCreateRequest>("crm/activities", {
         method: "POST",
         body: {
           entity_type: entityType,
@@ -76,7 +93,7 @@ export function CrmTimelineAndActivityPanel({
       });
       setSubject("");
       setBody("");
-      await loadTimeline();
+      await loadTimeline(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
         err instanceof ApiClientError ? err.message : "Unable to log activity."
@@ -183,7 +200,7 @@ export function CrmTimelineAndActivityPanel({
                         {item.title || "Timeline event"}
                       </span>
                     </div>
-                    <span className="flex items-center gap-1 tabular-nums text-[11px] text-[var(--text-muted)]">
+                    <span className="flex items-center gap-1 tabular-nums text-xs text-[var(--text-muted)]">
                       <Clock className="h-3 w-3" />
                       {formatDateTime(item.timestamp)}
                     </span>

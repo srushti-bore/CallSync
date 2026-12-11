@@ -13,29 +13,92 @@ export type InvitationResponse = ApiSchemas["InvitationResponse"];
 export type EmployeeImportJobResponse = ApiSchemas["EmployeeImportJobResponse"];
 export type EmployeeImportRowResponse = ApiSchemas["EmployeeImportRowResponse"];
 
+export type AccountCreateRequest = ApiSchemas["AccountCreateRequest"];
 export type AccountResponse = ApiSchemas["AccountResponse"];
+export type AccountUpdateRequest = ApiSchemas["AccountUpdateRequest"];
+export type ContactCreateRequest = ApiSchemas["ContactCreateRequest"];
 export type ContactResponse = ApiSchemas["ContactResponse"];
+export type ContactUpdateRequest = ApiSchemas["ContactUpdateRequest"];
+export type LeadCreateRequest = ApiSchemas["LeadCreateRequest"];
 export type LeadResponse = ApiSchemas["LeadResponse"];
+export type LeadUpdateRequest = ApiSchemas["LeadUpdateRequest"];
+export type OpportunityCreateRequest = ApiSchemas["OpportunityCreateRequest"];
 export type OpportunityResponse = ApiSchemas["OpportunityResponse"];
+export type OpportunityStageTransitionRequest = ApiSchemas["OpportunityStageTransitionRequest"];
+export type OpportunityUpdateRequest = ApiSchemas["OpportunityUpdateRequest"];
 export type PipelineResponse = ApiSchemas["PipelineResponse"];
 export type PipelineStageResponse = ApiSchemas["PipelineStageResponse"];
+export type CustomFieldCreateRequest = ApiSchemas["CustomFieldCreateRequest"];
 export type CustomFieldResponse = ApiSchemas["CustomFieldResponse"];
+export type ActivityCreateRequest = ApiSchemas["ActivityCreateRequest"];
 export type ActivityResponse = ApiSchemas["ActivityResponse"];
+export type TaskCreateRequest = ApiSchemas["TaskCreateRequest"];
 export type TaskResponse = ApiSchemas["TaskResponse"];
+export type TaskStatusUpdateRequest = ApiSchemas["TaskStatusUpdateRequest"];
 export type MergeLineageResponse = ApiSchemas["MergeLineageResponse"];
+export type MergeRecordsRequest = ApiSchemas["MergeRecordsRequest"];
 
+export type ValidReviewStatus =
+  | "approved"
+  | "corrected"
+  | "rejected_insufficient_evidence";
+
+export type CorrectionTargetCategory =
+  | "extracted_field"
+  | "summary"
+  | "customer_intent"
+  | "transcript_text"
+  | "objection"
+  | "commitment"
+  | "next_step";
+
+export type MatchCandidateDecision = "select" | "reject";
+
+export type InitiateUploadRequest = ApiSchemas["InitiateUploadRequest"] & {
+  source_type: "manual_web_import" | "manual_android_import";
+};
+export type InitiateUploadResponse = ApiSchemas["InitiateUploadResponse"];
+export type RecordingCompleteResponse = ApiSchemas["RecordingCompleteResponse"];
 export type RecordingResponse = ApiSchemas["RecordingResponse"];
 export type MatchCandidateResponse = ApiSchemas["MatchCandidateResponse"];
+export type MatchCandidateReviewRequest = ApiSchemas["MatchCandidateReviewRequest"] & {
+  decision: MatchCandidateDecision;
+};
 export type RecordingCrmLinkRequest = ApiSchemas["RecordingCrmLinkRequest"];
-export type PlaybackUrlResponse = ApiSchemas["PlaybackUrlResponse"];
-export type RetentionPolicyResponse = ApiSchemas["RetentionPolicyResponse"];
+export type LegalHoldRequest = ApiSchemas["LegalHoldRequest"];
+export type DeletionRequestBody = ApiSchemas["DeletionRequestBody"];
 export type DeletionRequestResponse = ApiSchemas["DeletionRequestResponse"];
+export type PlaybackUrlResponse = ApiSchemas["PlaybackUrlResponse"];
+export type RetentionPolicyRequest = ApiSchemas["RetentionPolicyRequest"];
+export type RetentionPolicyResponse = ApiSchemas["RetentionPolicyResponse"];
 export type AsyncJobRunResponse = ApiSchemas["AsyncJobRunResponse"];
 export type AIUsageLedgerResponse = ApiSchemas["AIUsageLedgerResponse"];
+export type CompleteReviewRequest = ApiSchemas["CompleteReviewRequest"] & {
+  review_status: ValidReviewStatus;
+};
+export type CorrectionRequest = ApiSchemas["CorrectionRequest"] & {
+  target_category: CorrectionTargetCategory;
+};
+export type AcceptSuggestedTaskRequest = ApiSchemas["AcceptSuggestedTaskRequest"];
 export type ReviewRecordResponse = ApiSchemas["ReviewRecordResponse"];
 export type CorrectionResponse = ApiSchemas["CorrectionResponse"];
 export type AuditEventResponse = ApiSchemas["AuditEventResponse"];
+export type SupportGrantApproveRequest = ApiSchemas["SupportGrantApproveRequest"];
 export type SupportGrantResponse = ApiSchemas["SupportGrantResponse"];
+export type UpdateOrganizationRequest = ApiSchemas["UpdateOrganizationRequest"];
+export type UpdateMembershipRequest = ApiSchemas["UpdateMembershipRequest"];
+export type CreateInvitationRequest = ApiSchemas["CreateInvitationRequest"];
+export type CreateOrgUnitRequest = ApiSchemas["CreateOrgUnitRequest"];
+export type CreateRoleRequest = ApiSchemas["CreateRoleRequest"];
+export type EmployeeImportPreviewRequest = ApiSchemas["EmployeeImportPreviewRequest"];
+export type LoginRequest = ApiSchemas["LoginRequest"];
+export type RegisterOrganizationRequest = ApiSchemas["RegisterOrganizationRequest"];
+export type AcceptInvitationRequest = ApiSchemas["AcceptInvitationRequest"];
+export type ChangePasswordRequest = ApiSchemas["ChangePasswordRequest"];
+export type PasswordResetAcceptedResponse = ApiSchemas["PasswordResetAcceptedResponse"];
+export type PasswordResetRequest = ApiSchemas["PasswordResetRequest"];
+export type PasswordResetConfirmRequest = ApiSchemas["PasswordResetConfirmRequest"];
+export type SwitchOrganizationRequest = ApiSchemas["SwitchOrganizationRequest"];
 
 export interface DashboardAnalyticsResponse {
   scope: string;

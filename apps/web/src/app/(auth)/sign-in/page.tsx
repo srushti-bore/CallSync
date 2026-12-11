@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { ApiClientError, bffFetch } from "@/lib/api/client";
+import type { LoginRequest, MeResponse } from "@/types/api";
 
 export default function SignInPage() {
   const router = useRouter();
@@ -28,7 +29,7 @@ export default function SignInPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await bffFetch("login", {
+      await bffFetch<MeResponse, LoginRequest>("login", {
         method: "POST",
         isAuthRoute: true,
         body: {

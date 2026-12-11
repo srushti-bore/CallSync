@@ -19,8 +19,11 @@ import { useSessionContext } from "@/lib/organization-context/provider";
 import { hasPermission } from "@/lib/permissions";
 import type {
   OrganizationResponse,
+  RetentionPolicyRequest,
   RetentionPolicyResponse,
+  SupportGrantApproveRequest,
   SupportGrantResponse,
+  UpdateOrganizationRequest,
 } from "@/types/api";
 
 export default function OrganizationSettingsPage() {
@@ -39,40 +42,62 @@ export default function OrganizationSettingsPage() {
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const actionAbortRef = React.useRef<AbortController | null>(null);
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const orgData = await bffFetch<OrganizationResponse>("organizations/current");
-      setOrg(orgData);
-      setName(orgData.name);
-      setIndustryType(orgData.industry_type ?? "general_b2b");
+  const load = React.useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const orgData = await bffFetch<OrganizationResponse>(
+          "organizations/current",
+          { signal }
+        );
+        if (signal?.aborted) return;
+        setOrg(orgData);
+        setName(orgData.name);
+        setIndustryType(orgData.industry_type ?? "general_b2b");
 
-      if (canUpdateOrg) {
-        try {
-          const grantList = await bffFetch<SupportGrantResponse[]>(
-            "support-access-grants"
-          );
-          setGrants(grantList ?? []);
-        } catch {
-          setGrants([]);
+        if (canUpdateOrg) {
+          try {
+            const grantList = await bffFetch<SupportGrantResponse[]>(
+              "support-access-grants",
+              { signal }
+            );
+            if (!signal?.aborted) setGrants(grantList ?? []);
+          } catch {
+            if (!signal?.aborted) setGrants([]);
+          }
         }
+      } catch (err) {
+        if (signal?.aborted) return;
+        setOrg(null);
+        setGrants([]);
+        setError(
+          err instanceof ApiClientError
+            ? err.message
+            : "Unable to load organization settings."
+        );
+      } finally {
+        if (!signal?.aborted) setLoading(false);
       }
-    } catch (err) {
-      setError(
-        err instanceof ApiClientError
-          ? err.message
-          : "Unable to load organization settings."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [canUpdateOrg]);
+    },
+    [canUpdateOrg]
+  );
 
   React.useEffect(() => {
-    void load();
-  }, [load, orgSwitchEpoch]);
+    const controller = new AbortController();
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = controller;
+    setOrg(null);
+    setName("");
+    setIndustryType("");
+    setRetentionDays("365");
+    setAutoDelete(false);
+    setGrants([]);
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, orgSwitchEpoch, user.active_organization_id]);
 
   async function handleSaveOrg(e: React.FormEvent) {
     e.preventDefault();
@@ -80,7 +105,7 @@ export default function OrganizationSettingsPage() {
     setError(null);
     setNotice(null);
     try {
-      const updated = await bffFetch<OrganizationResponse>(
+      const updated = await bffFetch<OrganizationResponse, UpdateOrganizationRequest>(
         "organizations/current",
         {
           method: "PATCH",
@@ -109,7 +134,9 @@ export default function OrganizationSettingsPage() {
     setError(null);
     setNotice(null);
     try {
-      await bffFetch<RetentionPolicyResponse>("recordings/retention-policy", {
+      await bffFetch<RetentionPolicyResponse, RetentionPolicyRequest>(
+        "recordings/retention-policy",
+        {
         method: "PUT",
         body: {
           retention_days: Number(retentionDays),
@@ -135,12 +162,19 @@ export default function OrganizationSettingsPage() {
     setError(null);
     setNotice(null);
     try {
-      await bffFetch(`support-access-grants/${grantId}/${action}`, {
-        method: "POST",
-        body: action === "approve" ? { duration_minutes: 60 } : undefined,
-      });
+      if (action === "approve") {
+        await bffFetch<SupportGrantResponse, SupportGrantApproveRequest>(
+          `support-access-grants/${grantId}/approve`,
+          { method: "POST", body: { duration_minutes: 60 } }
+        );
+      } else {
+        await bffFetch<SupportGrantResponse>(
+          `support-access-grants/${grantId}/${action}`,
+          { method: "POST" }
+        );
+      }
       setNotice(`Support grant ${action}d.`);
-      await load();
+      await load(actionAbortRef.current?.signal);
     } catch (err) {
       setError(
         err instanceof ApiClientError
@@ -304,13 +338,13 @@ export default function OrganizationSettingsPage() {
                       >
                         {g.status}
                       </Badge>
-                      <span className="tabular-nums text-[11px] text-[var(--text-muted)]">
+                      <span className="tabular-nums text-xs text-[var(--text-muted)]">
                         {g.requested_duration_minutes} min
                       </span>
                     </div>
                     <p className="mt-1 text-[var(--text-primary)]">{g.reason_detail}</p>
                     {g.expires_at ? (
-                      <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      <p className="mt-0.5 text-xs text-[var(--text-muted)]">
                         Expires: {formatDateTime(g.expires_at)}
                       </p>
                     ) : null}

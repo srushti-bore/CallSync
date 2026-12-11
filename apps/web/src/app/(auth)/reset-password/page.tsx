@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { ApiClientError, bffFetch } from "@/lib/api/client";
+import type { PasswordResetConfirmRequest } from "@/types/api";
 
 export default function ResetPasswordPage() {
   const router = useRouter();
@@ -27,7 +28,9 @@ export default function ResetPasswordPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await bffFetch("password-reset/confirm", {
+      await bffFetch<{ message?: string }, PasswordResetConfirmRequest>(
+        "password-reset/confirm",
+        {
         method: "POST",
         isAuthRoute: true,
         body: { token: token.trim(), new_password: newPassword },

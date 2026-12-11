@@ -24,7 +24,12 @@ import { ApiClientError, bffFetch } from "@/lib/api/client";
 import { formatDateTime } from "@/lib/formatting";
 import { useSessionContext } from "@/lib/organization-context/provider";
 import { canAccessCrmWrite } from "@/lib/permissions";
-import type { CustomFieldResponse } from "@/types/api";
+import type {
+  AccountUpdateRequest,
+  ContactUpdateRequest,
+  CustomFieldResponse,
+  LeadUpdateRequest,
+} from "@/types/api";
 
 type RecordDetail = {
   id: string;
@@ -55,39 +60,53 @@ export function CrmDetailView({
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
 
-  const loadRecord = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [rec, cf] = await Promise.all([
-        bffFetch<RecordDetail>(
-          `crm/${cfg.apiSegment}/${recordId}?include_archived=true`
-        ),
-        bffFetch<CustomFieldResponse[]>(
-          `crm/custom-fields?entity_type=${entityKey}`
-        ),
-      ]);
-      setRecord(rec);
-      setCustomFields(cf ?? []);
-      const mapped: Record<string, string> = {};
-      for (const f of cfg.fields) {
-        const val = rec[f.key];
-        mapped[f.key] = val === null || val === undefined ? "" : String(val);
+  const loadRecord = React.useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [rec, cf] = await Promise.all([
+          bffFetch<RecordDetail>(
+            `crm/${cfg.apiSegment}/${recordId}?include_archived=true`,
+            { signal }
+          ),
+          bffFetch<CustomFieldResponse[]>(
+            `crm/custom-fields?entity_type=${entityKey}`,
+            { signal }
+          ),
+        ]);
+        if (signal?.aborted) return;
+        setRecord(rec);
+        setCustomFields(cf ?? []);
+        const mapped: Record<string, string> = {};
+        for (const f of cfg.fields) {
+          const val = rec[f.key];
+          mapped[f.key] = val === null || val === undefined ? "" : String(val);
+        }
+        setFormValues(mapped);
+        setCustomValues(rec.custom_fields ?? {});
+      } catch (err) {
+        if (signal?.aborted) return;
+        setRecord(null);
+        setCustomFields([]);
+        setError(
+          err instanceof ApiClientError ? err.message : "Failed to load CRM record."
+        );
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
       }
-      setFormValues(mapped);
-      setCustomValues(rec.custom_fields ?? {});
-    } catch (err) {
-      setError(
-        err instanceof ApiClientError ? err.message : "Failed to load CRM record."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [cfg.apiSegment, cfg.fields, entityKey, recordId]);
+    },
+    [cfg.apiSegment, cfg.fields, entityKey, recordId]
+  );
 
   React.useEffect(() => {
-    void loadRecord();
-  }, [loadRecord, orgSwitchEpoch]);
+    const controller = new AbortController();
+    setRecord(null);
+    void loadRecord(controller.signal);
+    return () => controller.abort();
+  }, [loadRecord, orgSwitchEpoch, user.active_organization_id]);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -105,10 +124,21 @@ export function CrmDetailView({
     }
 
     try {
-      const updated = await bffFetch<RecordDetail>(
-        `crm/${cfg.apiSegment}/${recordId}`,
-        { method: "PATCH", body: payload }
-      );
+      const updated =
+        entityKey === "account"
+          ? await bffFetch<RecordDetail, AccountUpdateRequest>(
+              `crm/${cfg.apiSegment}/${recordId}`,
+              { method: "PATCH", body: payload as unknown as AccountUpdateRequest }
+            )
+          : entityKey === "contact"
+            ? await bffFetch<RecordDetail, ContactUpdateRequest>(
+                `crm/${cfg.apiSegment}/${recordId}`,
+                { method: "PATCH", body: payload as unknown as ContactUpdateRequest }
+              )
+            : await bffFetch<RecordDetail, LeadUpdateRequest>(
+                `crm/${cfg.apiSegment}/${recordId}`,
+                { method: "PATCH", body: payload as unknown as LeadUpdateRequest }
+              );
       setRecord(updated);
       setNotice("Record updated.");
       setAllowDuplicate(false);
@@ -196,7 +226,7 @@ export function CrmDetailView({
               <Badge variant="positive">Active</Badge>
             )}
           </div>
-          <p className="mt-1 font-mono text-[11px] text-[var(--text-muted)]">
+          <p className="mt-1 font-mono text-xs text-[var(--text-muted)]">
             {record.id}
           </p>
         </div>

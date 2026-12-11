@@ -20,7 +20,11 @@ import { ApiClientError, bffFetch } from "@/lib/api/client";
 import { formatCurrency } from "@/lib/formatting";
 import { useSessionContext } from "@/lib/organization-context/provider";
 import { canAccessCrmWrite } from "@/lib/permissions";
-import type { CustomFieldResponse, OpportunityResponse } from "@/types/api";
+import type {
+  CustomFieldResponse,
+  OpportunityResponse,
+  OpportunityUpdateRequest,
+} from "@/types/api";
 
 export function OpportunityDetailClient({
   opportunityId,
@@ -45,41 +49,53 @@ export function OpportunityDetailClient({
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
 
-  const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [rec, cf] = await Promise.all([
-        bffFetch<OpportunityResponse>(
-          `crm/opportunities/${opportunityId}?include_archived=true`
-        ),
-        bffFetch<CustomFieldResponse[]>(
-          "crm/custom-fields?entity_type=opportunity"
-        ),
-      ]);
-      setOpp(rec);
-      setCustomFields(cf ?? []);
-      setTitle(rec.title);
-      setAmount(rec.amount ?? "");
-      setCurrency(rec.currency ?? "INR");
-      setExpectedCloseDate(
-        rec.expected_close_date ? rec.expected_close_date.slice(0, 10) : ""
-      );
-      setAccountId(rec.account_id ?? "");
-      setPrimaryContactId(rec.primary_contact_id ?? "");
-      setCustomValues(rec.custom_fields ?? {});
-    } catch (err) {
-      setError(
-        err instanceof ApiClientError ? err.message : "Failed to load opportunity."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [opportunityId]);
+  const load = React.useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [rec, cf] = await Promise.all([
+          bffFetch<OpportunityResponse>(
+            `crm/opportunities/${opportunityId}?include_archived=true`,
+            { signal }
+          ),
+          bffFetch<CustomFieldResponse[]>(
+            "crm/custom-fields?entity_type=opportunity",
+            { signal }
+          ),
+        ]);
+        if (signal?.aborted) return;
+        setOpp(rec);
+        setCustomFields(cf ?? []);
+        setTitle(rec.title);
+        setAmount(rec.amount ?? "");
+        setCurrency(rec.currency ?? "INR");
+        setExpectedCloseDate(
+          rec.expected_close_date ? rec.expected_close_date.slice(0, 10) : ""
+        );
+        setAccountId(rec.account_id ?? "");
+        setPrimaryContactId(rec.primary_contact_id ?? "");
+        setCustomValues(rec.custom_fields ?? {});
+      } catch (err) {
+        if (signal?.aborted) return;
+        setOpp(null);
+        setCustomFields([]);
+        setError(
+          err instanceof ApiClientError ? err.message : "Failed to load opportunity."
+        );
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [opportunityId]
+  );
 
   React.useEffect(() => {
-    void load();
-  }, [load, orgSwitchEpoch]);
+    const controller = new AbortController();
+    setOpp(null);
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, orgSwitchEpoch, user.active_organization_id]);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -87,7 +103,7 @@ export function OpportunityDetailClient({
     setError(null);
     setNotice(null);
     try {
-      const updated = await bffFetch<OpportunityResponse>(
+      const updated = await bffFetch<OpportunityResponse, OpportunityUpdateRequest>(
         `crm/opportunities/${opportunityId}`,
         {
           method: "PATCH",

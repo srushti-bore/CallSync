@@ -17,40 +17,48 @@ import { useSessionContext } from "@/lib/organization-context/provider";
 import type { AIUsageLedgerResponse, AuditEventResponse } from "@/types/api";
 
 export default function AuditAndUsagePage() {
-  const { orgSwitchEpoch } = useSessionContext();
+  const { user, orgSwitchEpoch } = useSessionContext();
   const [events, setEvents] = React.useState<AuditEventResponse[]>([]);
   const [usage, setUsage] = React.useState<AIUsageLedgerResponse[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
       const [ev, usg] = await Promise.all([
-        bffFetch<AuditEventResponse[]>("audit-events?limit=50&offset=0").catch(
-          () => []
-        ),
-        bffFetch<AIUsageLedgerResponse[]>("ai/usage?limit=50&offset=0").catch(
-          () => []
-        ),
+        bffFetch<AuditEventResponse[]>("audit-events?limit=50&offset=0", {
+          signal,
+        }).catch(() => []),
+        bffFetch<AIUsageLedgerResponse[]>("ai/usage?limit=50&offset=0", {
+          signal,
+        }).catch(() => []),
       ]);
+      if (signal?.aborted) return;
       setEvents(ev ?? []);
       setUsage(usg ?? []);
     } catch (err) {
+      if (signal?.aborted) return;
+      setEvents([]);
+      setUsage([]);
       setError(
         err instanceof ApiClientError
           ? err.message
           : "Unable to load governance logs."
       );
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
   React.useEffect(() => {
-    void load();
-  }, [load, orgSwitchEpoch]);
+    const controller = new AbortController();
+    setEvents([]);
+    setUsage([]);
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, orgSwitchEpoch, user.active_organization_id]);
 
   if (loading) return <Skeleton className="h-64 w-full" />;
 

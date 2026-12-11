@@ -18,7 +18,11 @@ import { ApiClientError, bffFetch } from "@/lib/api/client";
 import { formatDateTime } from "@/lib/formatting";
 import { useSessionContext } from "@/lib/organization-context/provider";
 import { canAccessCrmWrite } from "@/lib/permissions";
-import type { TaskResponse } from "@/types/api";
+import type {
+  TaskCreateRequest,
+  TaskResponse,
+  TaskStatusUpdateRequest,
+} from "@/types/api";
 
 export default function TasksPage() {
   const { user, orgSwitchEpoch } = useSessionContext();
@@ -33,29 +37,40 @@ export default function TasksPage() {
   const [description, setDescription] = React.useState("");
   const [dueAt, setDueAt] = React.useState("");
   const [saving, setSaving] = React.useState(false);
+  const actionAbortRef = React.useRef<AbortController | null>(null);
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
-      const data = await bffFetch<TaskResponse[]>("crm/tasks?limit=50&offset=0");
+      const data = await bffFetch<TaskResponse[]>("crm/tasks?limit=50&offset=0", {
+        signal,
+      });
+      if (signal?.aborted) return;
       setTasks(data ?? []);
     } catch (err) {
+      if (signal?.aborted) return;
+      setTasks([]);
       setError(err instanceof ApiClientError ? err.message : "Failed to load tasks.");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
   React.useEffect(() => {
-    void load();
-  }, [load, orgSwitchEpoch]);
+    const controller = new AbortController();
+    actionAbortRef.current?.abort();
+    actionAbortRef.current = controller;
+    setTasks([]);
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, orgSwitchEpoch, user.active_organization_id]);
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     try {
-      await bffFetch("crm/tasks", {
+      await bffFetch<TaskResponse, TaskCreateRequest>("crm/tasks", {
         method: "POST",
         body: {
           title: title.trim(),
@@ -67,7 +82,7 @@ export default function TasksPage() {
       setTitle("");
       setDescription("");
       setDueAt("");
-      await load();
+      await load(actionAbortRef.current?.signal);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "Failed to create task.");
     } finally {
@@ -77,7 +92,9 @@ export default function TasksPage() {
 
   async function updateStatus(taskId: string, status: string) {
     try {
-      const updated = await bffFetch<TaskResponse>(`crm/tasks/${taskId}`, {
+      const updated = await bffFetch<TaskResponse, TaskStatusUpdateRequest>(
+        `crm/tasks/${taskId}`,
+        {
         method: "PATCH",
         body: { status },
       });

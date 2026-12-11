@@ -24,35 +24,40 @@ const CLAIM_META: Record<
   }
 > = {
   stated: {
-    label: "Stated",
-    style: "bg-[var(--claim-stated-bg)] text-[var(--claim-stated-text)]",
+    label: "Explicit Fact",
+    style:
+      "bg-[var(--claim-stated-bg)] text-[var(--claim-stated-text)] border-[var(--claim-stated-border)]",
     Icon: MessageSquareQuote,
   },
   extracted: {
     label: "Extracted Fact",
-    style: "bg-[var(--claim-extracted-bg)] text-[var(--claim-extracted-text)]",
+    style:
+      "bg-[var(--claim-extracted-bg)] text-[var(--claim-extracted-text)] border-[var(--claim-extracted-border)]",
     Icon: Database,
   },
   inferred: {
-    label: "Inferred",
-    style: "bg-[var(--claim-inferred-bg)] text-[var(--claim-inferred-text)]",
+    label: "Inference",
+    style:
+      "bg-[var(--claim-inferred-bg)] text-[var(--claim-inferred-text)] border-[var(--claim-inferred-border)]",
     Icon: Sparkles,
   },
   recommendation: {
     label: "Recommendation",
     style:
-      "bg-[var(--claim-recommendation-bg)] text-[var(--claim-recommendation-text)]",
+      "bg-[var(--claim-recommendation-bg)] text-[var(--claim-recommendation-text)] border-[var(--claim-recommendation-border)]",
     Icon: Lightbulb,
   },
   unknown: {
     label: "Insufficient Evidence",
-    style: "bg-[var(--claim-unknown-bg)] text-[var(--claim-unknown-text)]",
+    style:
+      "bg-[var(--claim-unknown-bg)] text-[var(--claim-unknown-text)] border-[var(--claim-unknown-border)]",
     Icon: HelpCircle,
   },
 };
 
 export function normalizeClaimKind(raw?: string | null): ClaimKind {
   switch ((raw ?? "").toLowerCase()) {
+    case "explicit_fact":
     case "stated":
     case "explicitly_stated":
       return "stated";
@@ -86,12 +91,12 @@ export function ClaimBadge({
     <span
       data-claim-kind={normalized}
       className={cn(
-        "inline-flex items-center gap-1 rounded-[var(--radius-pill)] px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap",
+        "inline-flex items-center gap-1 rounded-[var(--radius-pill)] border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap",
         meta.style,
         className
       )}
     >
-      <Icon className="h-3 w-3 shrink-0" aria-hidden />
+      <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
       <span>{meta.label}</span>
     </span>
   );

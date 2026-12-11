@@ -1,4 +1,8 @@
-import type { RecordingCrmLinkRequest } from "@/types/api";
+import type {
+  LegalHoldRequest,
+  MatchCandidateReviewRequest,
+  RecordingCrmLinkRequest,
+} from "@/types/api";
 
 /**
  * Per Step 1B Product Owner decision D-04, PATCH /recordings/{id}/crm-link uses
@@ -27,4 +31,27 @@ export function buildCrmLinkPayload(input: {
 
 export function canReviewMatchCandidate(status: string): boolean {
   return status === "pending";
+}
+
+export function buildMatchCandidateReviewPayload(
+  decision: "select" | "reject"
+): MatchCandidateReviewRequest {
+  if (decision !== "select" && decision !== "reject") {
+    throw new Error(`Unsupported match candidate decision: ${decision}`);
+  }
+  return { decision };
+}
+
+export function buildLegalHoldPayload(input: {
+  legalHold: boolean;
+  reason: string;
+}): LegalHoldRequest {
+  const cleanReason = input.reason.trim();
+  if (cleanReason.length < 3 || cleanReason.length > 240) {
+    throw new Error("Legal hold reason must be between 3 and 240 characters.");
+  }
+  return {
+    legal_hold: input.legalHold,
+    reason: cleanReason,
+  };
 }

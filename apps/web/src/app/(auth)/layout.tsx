@@ -23,7 +23,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
 
       <main className="mx-auto my-8 w-full max-w-md">{children}</main>
 
-      <footer className="mx-auto w-full max-w-md text-center text-[11px] text-[var(--text-muted)]">
+      <footer className="mx-auto w-full max-w-md text-center text-xs text-[var(--text-muted)]">
         CallSync Multi-Tenant CRM &amp; Evidence-Linked AI Call Intelligence
       </footer>
     </div>
